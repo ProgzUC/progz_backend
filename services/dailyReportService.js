@@ -132,10 +132,23 @@ export async function buildDailyReport(opts = {}) {
       studentCount: (b.students || []).length,
     }));
 
+  const dayRange = { $gte: startUtc, $lte: endUtc };
   const sessionQuery = {
-    startTime: { $gte: startUtc, $lte: endUtc },
+    $or: [{ startTime: dayRange }, { date: dayRange }],
   };
-  if (trainerId) sessionQuery.trainer = trainerId;
+
+  // Trainer scope: sessions they host OR sessions in their assigned batches
+  if (trainerId) {
+    const trainerBatchIds = batches.map((b) => b._id);
+    sessionQuery.$and = [
+      {
+        $or: [
+          { trainer: trainerId },
+          ...(trainerBatchIds.length ? [{ batch: { $in: trainerBatchIds } }] : []),
+        ],
+      },
+    ];
+  }
 
   let sessions = await ClassSession.find(sessionQuery)
     .populate("batch", "name")
@@ -150,15 +163,6 @@ export async function buildDailyReport(opts = {}) {
   if (studentId) {
     sessions = sessions.filter((s) =>
       (s.attendance || []).some((a) => String(a.student?._id || a.student) === studentId)
-    );
-  }
-
-  if (trainerId) {
-    const trainerBatchIds = new Set(batches.map((b) => String(b._id)));
-    sessions = sessions.filter(
-      (s) =>
-        String(s.trainer?._id || s.trainer) === trainerId ||
-        trainerBatchIds.has(String(s.batch?._id || s.batch))
     );
   }
 
