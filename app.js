@@ -39,12 +39,21 @@ export function createApp() {
   ];
 
   if (process.env.NODE_ENV !== "production") {
-    allowedOrigins.push("http://localhost:5173");
+    allowedOrigins.push(
+      "http://localhost:5173",
+      "http://localhost:5174",
+      "http://127.0.0.1:5173",
+      "http://127.0.0.1:5174"
+    );
   }
 
   const normalizedOrigins = allowedOrigins
     .filter(Boolean)
     .map((origin) => origin.replace(/\/$/, ""));
+
+  const isLocalDevOrigin = (origin) =>
+    process.env.NODE_ENV !== "production" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 
   const app = express();
   app.set("trust proxy", 1);
@@ -54,7 +63,9 @@ export function createApp() {
       origin(origin, callback) {
         if (!origin) return callback(null, true);
         const normalized = origin.replace(/\/$/, "");
-        if (normalizedOrigins.includes(normalized)) return callback(null, true);
+        if (normalizedOrigins.includes(normalized) || isLocalDevOrigin(normalized)) {
+          return callback(null, true);
+        }
         return callback(null, false);
       },
       credentials: true,
