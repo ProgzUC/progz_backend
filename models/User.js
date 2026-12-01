@@ -27,6 +27,13 @@ const userSchema = new mongoose.Schema(
       enum: ["admin", "trainer", "student"],
       required: true,
     },
+
+    /** Admin-granted: student can view/download class recordings */
+    canAccessRecordings: {
+      type: Boolean,
+      default: false,
+    },
+
     resetPasswordToken: String,
     resetPasswordExpires: Date,
     /** One-time passwordless login link (SHA-256 hash of raw token). */

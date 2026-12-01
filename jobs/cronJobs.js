@@ -5,8 +5,10 @@ import metricsTracker from "../utils/metricsTracker.js";
 import SystemMetric from "../models/SystemMetric.js";
 import {
   runClassReminders,
+  runAutoStartSessions,
   runAttendanceWarnings,
   runWeeklyAdminDigest,
+  runDailyAdminDigest,
 } from "./notificationJobs.js";
 
 // Helper to seed metrics if empty, for a premium loaded-chart experience
@@ -89,12 +91,17 @@ export const initCronJobs = () => {
         }
     });
 
-    // Class reminders ~30 minutes before scheduled start
+    // Class reminders (~30 min before) + auto-start sessions at class time
     cron.schedule("*/10 * * * *", async () => {
         try {
             await runClassReminders();
         } catch (error) {
             console.error("❌ Class reminder job failed:", error);
+        }
+        try {
+            await runAutoStartSessions();
+        } catch (error) {
+            console.error("❌ Auto-start class session job failed:", error);
         }
     });
 
@@ -109,6 +116,17 @@ export const initCronJobs = () => {
         }
     }, { timezone: "Asia/Kolkata" });
 
+    // Daily admin report email at 19:00 IST
+    cron.schedule("0 19 * * *", async () => {
+        console.log("⏳ Running daily admin digest...");
+        try {
+            await runDailyAdminDigest();
+            console.log("✅ Daily admin digest complete");
+        } catch (error) {
+            console.error("❌ Daily admin digest failed:", error);
+        }
+    }, { timezone: "Asia/Kolkata" });
+
     // Weekly admin digest Monday 09:00 IST
     cron.schedule("0 9 * * 1", async () => {
         try {
@@ -118,5 +136,5 @@ export const initCronJobs = () => {
         }
     }, { timezone: "Asia/Kolkata" });
 
-    console.log("⏰ Cron jobs initialized (Sync: 30m, Metrics: 1h, Reminders: 10m, Attendance: 18:00 IST, Digest: Mon 09:00 IST)");
+    console.log("⏰ Cron jobs initialized (Sync: 30m, Metrics: 1h, Reminders+AutoStart: 10m, Attendance: 18:00 IST, DailyDigest: 19:00 IST, WeeklyDigest: Mon 09:00 IST)");
 };

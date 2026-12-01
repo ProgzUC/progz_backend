@@ -35,6 +35,7 @@ const buildAuthUser = (user) => ({
   name: user.name,
   email: user.email,
   role: user.role,
+  canAccessRecordings: Boolean(user.canAccessRecordings),
 });
 
 const issueAuthSession = async (res, user) => {

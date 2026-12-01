@@ -6,7 +6,8 @@ import {
   getEnrollmentAnalytics,
   getTrainerUtilization,
   getBatchHealthReport,
-  exportAttendanceCSV
+  exportAttendanceCSV,
+  getDailyReport,
 } from "../controllers/reportController.js";
 
 const router = express.Router();
@@ -123,5 +124,25 @@ router.get('/batch-health', getBatchHealthReport);
  *         description: CSV file download
  */
 router.get('/export/attendance', exportAttendanceCSV);
+
+/**
+ * @swagger
+ * /admin/reports/daily:
+ *   get:
+ *     summary: Daily academy report (schedule, sessions, attendance)
+ *     tags: [Reports]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: date
+ *         schema:
+ *           type: string
+ *           example: "2026-12-01"
+ *     responses:
+ *       200:
+ *         description: Daily report retrieved
+ */
+router.get('/daily', getDailyReport);
 
 export default router;

@@ -440,6 +440,14 @@ export const updateUser = async (req, res) => {
             }
         });
 
+        // Recording access is admin-only
+        if (updates.canAccessRecordings !== undefined) {
+            if (userRole !== "admin") {
+                return res.status(403).json({ msg: "Only admins can change recording access" });
+            }
+            user.canAccessRecordings = Boolean(updates.canAccessRecordings);
+        }
+
         await user.save();
 
         res.json({
@@ -450,7 +458,8 @@ export const updateUser = async (req, res) => {
                 email: user.email,
                 phone: user.phone,
                 role: user.role,
-                ...updates
+                ...updates,
+                canAccessRecordings: Boolean(user.canAccessRecordings),
             }
         });
 

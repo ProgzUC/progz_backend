@@ -21,7 +21,9 @@ export const protect = async (req, res, next) => {
     if (!token) return sendError(res, 401, "No token provided", { code: "NO_TOKEN" });
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id).select("_id role email name");
+    const user = await User.findById(decoded.id).select(
+      "_id role email name canAccessRecordings"
+    );
     if (!user) {
       return sendError(res, 401, "User not found or deactivated", { code: "USER_NOT_FOUND" });
     }
@@ -32,6 +34,7 @@ export const protect = async (req, res, next) => {
       role: normalizeRole(user.role),
       email: user.email,
       name: user.name,
+      canAccessRecordings: Boolean(user.canAccessRecordings),
     };
 
     next();

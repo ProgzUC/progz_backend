@@ -9,6 +9,8 @@ import {
     getClassSessions,
     getStudentAttendance,
     getBatchAttendanceReport,
+    getTrainerDailyReport,
+    getStudentDailyReport,
 } from "../controllers/classSessionController.js";
 import { submissionRateLimit } from "../middlewares/rateLimit.js";
 
@@ -150,6 +152,20 @@ router.get("/batch/:batchId", protect, authorizeRoles("trainer", "admin"), getCl
  *         description: Attendance retrieved
  */
 router.get("/student/me", protect, authorizeRoles("student"), getStudentAttendance);
+
+router.get(
+    "/student/me/daily",
+    protect,
+    authorizeRoles("student"),
+    getStudentDailyReport
+);
+
+router.get(
+    "/daily-report",
+    protect,
+    authorizeRoles("trainer"),
+    getTrainerDailyReport
+);
 
 /**
  * @swagger

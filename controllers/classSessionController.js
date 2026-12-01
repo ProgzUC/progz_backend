@@ -2,6 +2,7 @@ import ClassSession from "../models/ClassSession.js";
 import Batch from "../models/Batch.js";
 import { canManageBatch, denyAccess } from "../utils/authorizationHelpers.js";
 import { warnAtRiskStudents } from "../jobs/notificationJobs.js";
+import { buildDailyReport } from "../services/dailyReportService.js";
 
 /** Minutes after session start before a join is marked Late */
 const LATE_GRACE_MINUTES = 10;
@@ -516,5 +517,41 @@ export async function getBatchAttendanceReport(req, res) {
     } catch (error) {
         console.error("Get batch attendance report error:", error);
         res.status(500).json({ message: "Failed to generate attendance report" });
+    }
+}
+
+/**
+ * @desc    Trainer daily report for own batches
+ * @route   GET /api/class-session/daily-report
+ * @access  Private (Trainer)
+ */
+export async function getTrainerDailyReport(req, res) {
+    try {
+        const report = await buildDailyReport({
+            date: req.query.date,
+            trainerId: req.user.id,
+        });
+        res.json(report);
+    } catch (error) {
+        console.error("Trainer daily report error:", error);
+        res.status(500).json({ message: "Failed to fetch daily report" });
+    }
+}
+
+/**
+ * @desc    Student daily attendance report
+ * @route   GET /api/class-session/student/me/daily
+ * @access  Private (Student)
+ */
+export async function getStudentDailyReport(req, res) {
+    try {
+        const report = await buildDailyReport({
+            date: req.query.date,
+            studentId: req.user.id,
+        });
+        res.json(report);
+    } catch (error) {
+        console.error("Student daily report error:", error);
+        res.status(500).json({ message: "Failed to fetch daily report" });
     }
 }

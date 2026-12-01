@@ -96,6 +96,7 @@ const absoluteLink = (link) => {
 
 const ctaLabelForLink = (link = "") => {
   const path = String(link || "").toLowerCase();
+  if (path.includes("joinbatch")) return "Join Class";
   if (path.includes("trainer-dashboard")) return "Open Trainer Dashboard";
   if (path.includes("student-dashboard")) return "Open Student Dashboard";
   if (path.includes("/admin")) return "Open Admin Dashboard";

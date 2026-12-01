@@ -12,6 +12,8 @@ import {
 const ATTENDANCE_THRESHOLD = Number(process.env.ATTENDANCE_WARNING_THRESHOLD || 75);
 const MIN_SESSIONS = Number(process.env.ATTENDANCE_WARNING_MIN_SESSIONS || 3);
 const REMINDER_LEAD_MINUTES = Number(process.env.CLASS_REMINDER_LEAD_MINUTES || 30);
+/** Minutes after scheduled start during which cron may auto-create a session */
+const AUTO_START_WINDOW_MINUTES = Number(process.env.CLASS_AUTO_START_WINDOW_MINUTES || 20);
 
 const zonedParts = (date, timeZone) => {
   const parts = new Intl.DateTimeFormat("en-GB", {
@@ -65,12 +67,91 @@ const minutesUntilClass = (batch, now = new Date()) => {
   return classMinutes - nowMinutes;
 };
 
-const batchMemberIds = (batch) => {
-  const studentIds = (batch.students || []).map((s) => s._id || s);
-  const trainerIds = (batch.trainers || [])
-    .map((t) => t.trainer?._id || t.trainer)
-    .filter(Boolean);
-  return [...new Set([...studentIds, ...trainerIds].map(String))];
+const localDateKey = (date, timeZone) => {
+  const parts = zonedParts(date, timeZone);
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
+
+const sessionExistsForDateKey = async (batchId, dateKey, timeZone) => {
+  const since = new Date(Date.now() - 36 * 60 * 60 * 1000);
+  const sessions = await ClassSession.find({
+    batch: batchId,
+    startTime: { $gte: since },
+  })
+    .select("startTime")
+    .lean();
+
+  return sessions.some((session) => {
+    const key = localDateKey(new Date(session.startTime), timeZone);
+    return key === dateKey;
+  });
+};
+
+/**
+ * At scheduled class time, create a ClassSession (Absent roster) so meet-link
+ * Join can auto-mark attendance without waiting for trainer Start.
+ */
+export const runAutoStartSessions = async () => {
+  const batches = await Batch.find({
+    status: { $in: ["upcoming", "active"] },
+    daysOfWeek: { $exists: true, $ne: [] },
+    "classTiming.startTime": { $exists: true, $ne: "" },
+    meetLink: { $exists: true, $ne: "" },
+    students: { $exists: true, $ne: [] },
+    trainers: { $exists: true, $ne: [] },
+  })
+    .select("name students trainers classTiming daysOfWeek meetLink status")
+    .lean();
+
+  let started = 0;
+  for (const batch of batches) {
+    const remaining = minutesUntilClass(batch);
+    if (remaining == null || remaining > 0 || remaining < -AUTO_START_WINDOW_MINUTES) {
+      continue;
+    }
+
+    const trainerId =
+      batch.trainers?.[0]?.trainer?._id || batch.trainers?.[0]?.trainer;
+    if (!trainerId) continue;
+
+    const studentIds = (batch.students || [])
+      .map((s) => s._id || s)
+      .filter(Boolean);
+    if (!studentIds.length) continue;
+
+    const tz = batch.classTiming?.timezone || "Asia/Kolkata";
+    const dateKey = localDateKey(new Date(), tz);
+
+    const active = await ClassSession.findOne({
+      batch: batch._id,
+      endTime: null,
+    })
+      .select("_id")
+      .lean();
+    if (active) continue;
+
+    if (await sessionExistsForDateKey(batch._id, dateKey, tz)) continue;
+
+    const now = new Date();
+    await ClassSession.create({
+      batch: batch._id,
+      trainer: trainerId,
+      date: now,
+      startTime: now,
+      trainerJoinedAt: null,
+      attendance: studentIds.map((studentId) => ({
+        student: studentId,
+        status: "Absent",
+        joinedAt: null,
+      })),
+    });
+    started += 1;
+  }
+
+  if (started) {
+    logger.info(`Auto-started ${started} class session(s) for scheduled classes`);
+  }
+  return { sessionsStarted: started };
 };
 
 export const runClassReminders = async () => {
@@ -88,29 +169,51 @@ export const runClassReminders = async () => {
     if (remaining == null || remaining <= 0 || remaining > REMINDER_LEAD_MINUTES) continue;
 
     const tz = batch.classTiming?.timezone || "Asia/Kolkata";
-    const parts = zonedParts(new Date(), tz);
-    const dateKey = `${parts.year}-${parts.month}-${parts.day}`;
-    const userIds = batchMemberIds(batch);
-    if (!userIds.length) continue;
+    const dateKey = localDateKey(new Date(), tz);
+    const studentIds = (batch.students || []).map((s) => s._id || s).filter(Boolean);
+    const trainerIds = (batch.trainers || [])
+      .map((t) => t.trainer?._id || t.trainer)
+      .filter(Boolean);
+    if (!studentIds.length && !trainerIds.length) continue;
 
     const timing = `${batch.classTiming.startTime}${batch.classTiming.endTime ? `–${batch.classTiming.endTime}` : ""}`;
-    const meet = batch.meetLink ? ` Join: ${batch.meetLink}` : "";
+    const meet = batch.meetLink ? ` Meeting link is ready in the portal.` : "";
+    const batchId = String(batch._id);
+    const metadata = {
+      batchId,
+      startTime: batch.classTiming.startTime,
+      dateKey,
+    };
 
-    // Email-only — keep the bell for important alerts only
-    await dispatch({
-      userIds,
-      type: NOTIFICATION_TYPES.CLASS_REMINDER,
-      title: `${batch.name} starts soon`,
-      body: `Class begins at ${timing} today.${meet}`,
-      link: batch.meetLink || "",
-      metadata: {
-        batchId: String(batch._id),
-        startTime: batch.classTiming.startTime,
-        dateKey,
-      },
-      channels: ["email"],
-      dedupKey: `class_reminder:${batch._id}:${dateKey}`,
-    });
+    // Email-only — CTA opens portal Join (records attendance) then meet link
+    if (studentIds.length) {
+      await dispatch({
+        userIds: studentIds.map(String),
+        type: NOTIFICATION_TYPES.CLASS_REMINDER,
+        title: `${batch.name} starts soon`,
+        body: `Class begins at ${timing} today.${meet}`,
+        link: `/student-dashboard/my-courses?joinBatch=${batchId}`,
+        ctaLabel: "Join Class",
+        metadata,
+        channels: ["email"],
+        dedupKey: `class_reminder:${batch._id}:${dateKey}:student`,
+      });
+    }
+
+    if (trainerIds.length) {
+      await dispatch({
+        userIds: trainerIds.map(String),
+        type: NOTIFICATION_TYPES.CLASS_REMINDER,
+        title: `${batch.name} starts soon`,
+        body: `Class begins at ${timing} today.${meet}`,
+        link: `/trainer-dashboard/?joinBatch=${batchId}`,
+        ctaLabel: "Join Class",
+        metadata,
+        channels: ["email"],
+        dedupKey: `class_reminder:${batch._id}:${dateKey}:trainer`,
+      });
+    }
+
     sent += 1;
   }
 
@@ -234,4 +337,35 @@ export const runWeeklyAdminDigest = async () => {
   return { pending, atRiskCount, classesToday };
 };
 
-export { isoWeekKey, minutesUntilClass };
+/** Evening daily summary email for admins */
+export const runDailyAdminDigest = async () => {
+  const { buildDailyReport, buildDailyReportEmailBody } = await import(
+    "../services/dailyReportService.js"
+  );
+  const report = await buildDailyReport({});
+  const body = await buildDailyReportEmailBody(report);
+
+  notifyAdminsQuiet({
+    type: NOTIFICATION_TYPES.ADMIN_EVENT,
+    title: `Daily report · ${report.dateKey}`,
+    body,
+    link: "/admin/reports/daily",
+    metadata: {
+      dateKey: report.dateKey,
+      pendingApprovals: report.pendingApprovals,
+      scheduled: report.scheduledBatches.length,
+      sessions: report.totals.sessions,
+      attendanceRate: report.totals.rate,
+    },
+    channels: ["email"],
+    dedupKey: `admin_daily:${report.dateKey}`,
+    emailPrefKey: "emailDigest",
+  });
+
+  logger.info(
+    `Daily admin digest sent for ${report.dateKey} (${report.totals.sessions} session(s))`
+  );
+  return report;
+};
+
+export { isoWeekKey, minutesUntilClass, localDateKey };

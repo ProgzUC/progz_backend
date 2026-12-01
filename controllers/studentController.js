@@ -602,6 +602,7 @@ export async function getCourseProgress(req, res) {
         }
 
         const completionPercentage = totalSections > 0 ? Math.round((completedSections / totalSections) * 100) : 0;
+        const canAccessRecordings = Boolean(user.canAccessRecordings);
 
         const batchInfo = batch
             ? {
@@ -635,6 +636,9 @@ export async function getCourseProgress(req, res) {
                             c => c.moduleIndex === modIdx && c.sectionIndex === secIdx
                         );
 
+                        const rawVideos = section.videoReferences || section.videos || [];
+                        const videos = canAccessRecordings ? rawVideos : [];
+
                         return {
                             sectionName: section.sectionName || section.title,
                             title: section.title || section.sectionName,
@@ -649,8 +653,9 @@ export async function getCourseProgress(req, res) {
                             codeChallengeFile: section.codeChallengeFile || [],
                             codeChallengeFiles: section.codeChallengeFile || [],
 
-                            videos: section.videoReferences || section.videos || [],
-                            videoReferences: section.videoReferences || section.videos || [],
+                            videos,
+                            videoReferences: videos,
+                            recordingsLocked: !canAccessRecordings && rawVideos.length > 0,
 
                             isCompleted
                         };
@@ -660,6 +665,7 @@ export async function getCourseProgress(req, res) {
             enrollment,
             enrollmentDate: enrollment?.enrolledAt,
             batch: batchInfo,
+            canAccessRecordings,
             progress: {
                 totalSections,
                 completedSections,

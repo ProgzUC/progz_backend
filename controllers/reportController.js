@@ -2,6 +2,7 @@ import Course from "../models/Course.js";
 import User from "../models/User.js";
 import Batch from "../models/Batch.js";
 import ClassSession from "../models/ClassSession.js";
+import { buildDailyReport } from "../services/dailyReportService.js";
 
 const MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
@@ -483,5 +484,18 @@ export const exportAttendanceCSV = async (req, res) => {
     } catch (err) {
         console.error('exportAttendanceCSV error', err);
         res.status(500).send('Failed to generate CSV');
+    }
+};
+
+// @desc    Daily academy report (sessions, schedule, attendance for a day)
+// @route   GET /api/admin/reports/daily
+// @access  Private (Admin)
+export const getDailyReport = async (req, res) => {
+    try {
+        const report = await buildDailyReport({ date: req.query.date });
+        res.json(report);
+    } catch (err) {
+        console.error("getDailyReport error", err);
+        res.status(500).json({ message: "Failed to fetch daily report" });
     }
 };
