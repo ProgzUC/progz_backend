@@ -19,6 +19,7 @@ import uploadRoutes from "./routes/uploadRoutes.js";
 import reportRoutes from "./routes/reportRoutes.js";
 import monitoringRoutes from "./routes/monitoringRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
+import assignmentRoutes from "./routes/assignmentRoutes.js";
 import { requestLogger } from "./middlewares/loggingMiddleware.js";
 import { monitorMiddleware } from "./middlewares/monitorMiddleware.js";
 import { errorHandler } from "./middlewares/errorMiddleware.js";
@@ -105,6 +106,7 @@ export function createApp() {
   app.use("/api/uploads", uploadRoutes);
   app.use("/api/admin/monitoring", monitoringRoutes);
   app.use("/api/notifications", notificationRoutes);
+  app.use("/api/assignments", assignmentRoutes);
 
   app.get("/api/test", (req, res) => {
     res.json({ message: "Server is working", timestamp: new Date() });
