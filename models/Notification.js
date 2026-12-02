@@ -5,6 +5,7 @@ export const NOTIFICATION_TYPES = [
   "rejection",
   "pending_approval",
   "batch_assignment",
+  "assignment_assigned",
   "class_reminder",
   "attendance_warning",
   "admin_event",

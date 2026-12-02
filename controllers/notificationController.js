@@ -27,7 +27,7 @@ const learnerImportantFilter = () => ({
       $or: [
         {
           type: {
-            $in: ["approval", "rejection", "batch_assignment", "attendance_warning"],
+            $in: ["approval", "rejection", "batch_assignment", "assignment_assigned", "attendance_warning"],
           },
         },
         {
