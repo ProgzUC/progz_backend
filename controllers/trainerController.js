@@ -99,6 +99,9 @@ export const trainerBootstrap = async (req, res) => {
         // get trainer-specific assignment data (assignedModules, isCurrent)
         const trainerAssign = batch.trainers?.find(t => String(t.trainer) === String(trainerId)) || null;
 
+        const nextClassDate = getNextClassDate(batch.daysOfWeek, batch.classTiming);
+        const liveSession = liveByBatch.get(String(batch._id)) || null;
+
         activeBatches.push({
           batchId: batch._id,
           batchName: batch.name,
@@ -106,6 +109,9 @@ export const trainerBootstrap = async (req, res) => {
           duration: course.courseDuration,
           studentsCount: batch.students?.length || 0,
           timing: timingStr,
+          classTiming: batch.classTiming || null,
+          daysOfWeek: batch.daysOfWeek || [],
+          nextClassAt: nextClassDate ? nextClassDate.toISOString() : null,
           startDate: batch.startDate,
           endDate: batch.endDate,
           status: batch.status,
@@ -120,9 +126,6 @@ export const trainerBootstrap = async (req, res) => {
             }
             : null,
         });
-
-        const nextClassDate = getNextClassDate(batch.daysOfWeek, batch.classTiming);
-        const liveSession = liveByBatch.get(String(batch._id)) || null;
 
         if (nextClassDate || liveSession) {
           upcomingClasses.push({
