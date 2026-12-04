@@ -1,6 +1,6 @@
 import express from "express";
 import { authorizeRoles, protect } from "../middlewares/authMiddleware.js";
-import { trainerBootstrap, getTrainerBatchDetails, toggleSectionCompletion, getTrainerCourses, getTrainerprofile, updateTrainerprofile } from "../controllers/trainerController.js";
+import { trainerBootstrap, getTrainerBatchDetails, toggleSectionCompletion, updateTopicProgress, getTrainerCourses, getTrainerprofile, updateTrainerprofile } from "../controllers/trainerController.js";
 import {
   listPortalAnnouncements,
   createTrainerAnnouncement,
@@ -66,6 +66,20 @@ router.get("/trainer-batch-details/:batchId", protect, authorizeRoles("trainer")
  *         description: Section completion toggled
  */
 router.post("/trainer-section-complete", protect, authorizeRoles("trainer"), toggleSectionCompletion);
+
+/**
+ * @swagger
+ * /trainer/trainer-topic-progress:
+ *   post:
+ *     summary: Mark a classroom topic as completed or incomplete (with comment)
+ *     tags: [Trainer]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Topic progress updated
+ */
+router.post("/trainer-topic-progress", protect, authorizeRoles("trainer"), updateTopicProgress);
 
 /**
  * @swagger

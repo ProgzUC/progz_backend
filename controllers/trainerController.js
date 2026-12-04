@@ -2,7 +2,11 @@ import Batch from "../models/Batch.js";
 import Course from "../models/Course.js";
 import User from "../models/User.js";
 import bcrypt from "bcryptjs";
-import { getNextClassDate } from "../utils/getNextClassDate.js";
+import {
+  getNextClassDate,
+  isSessionCurrentlyLive,
+} from "../utils/getNextClassDate.js";
+import ClassSession from "../models/ClassSession.js";
 import { validatePassword } from "../utils/passwordValidation.js";
 import { revokeRefreshToken } from "../utils/refreshTokenStore.js";
 import { clearAuthCookies } from "../utils/cookieAuth.js";
@@ -23,6 +27,25 @@ export const trainerBootstrap = async (req, res) => {
       .populate("course", "courseName courseDuration modules")
       .populate("courses", "courseName")
       .lean();
+
+    const batchIds = batches.map((b) => b._id);
+    const openSessions = batchIds.length
+      ? await ClassSession.find({
+          batch: { $in: batchIds },
+          endTime: null,
+        })
+          .sort({ startTime: -1 })
+          .lean()
+      : [];
+    const liveByBatch = new Map();
+    for (const session of openSessions) {
+      const key = String(session.batch);
+      if (liveByBatch.has(key)) continue;
+      const batch = batches.find((b) => String(b._id) === key);
+      if (isSessionCurrentlyLive(session, batch?.classTiming)) {
+        liveByBatch.set(key, session);
+      }
+    }
 
     let totalStudents = 0;
     let activeBatches = [];
@@ -99,15 +122,24 @@ export const trainerBootstrap = async (req, res) => {
         });
 
         const nextClassDate = getNextClassDate(batch.daysOfWeek, batch.classTiming);
+        const liveSession = liveByBatch.get(String(batch._id)) || null;
 
-        if (nextClassDate) {
+        if (nextClassDate || liveSession) {
           upcomingClasses.push({
             batchId: batch._id,
             batchName: batch.name,
             courseName: courseNamesLabel,
             timing: timingStr,
             meetLink: batch.meetLink,
-            nextClassAt: nextClassDate,
+            classTiming: batch.classTiming || null,
+            daysOfWeek: batch.daysOfWeek || [],
+            // Always schedule clock — never session.startTime (avoids UTC wall-clock bugs)
+            nextClassAt: nextClassDate ? nextClassDate.toISOString() : null,
+            isLiveSession: Boolean(liveSession),
+            liveSessionId: liveSession?._id || null,
+            liveSessionStartedAt: liveSession?.startTime
+              ? new Date(liveSession.startTime).toISOString()
+              : null,
           });
         }
       }
@@ -125,13 +157,16 @@ export const trainerBootstrap = async (req, res) => {
     });
 
 
-    // only 3 upcoming classes
-    upcomingClasses.sort(
-      (a, b) => new Date(a.nextClassAt) - new Date(b.nextClassAt)
-    );
+    // Prefer live sessions, then soonest schedule
+    upcomingClasses.sort((a, b) => {
+      if (a.isLiveSession !== b.isLiveSession) return a.isLiveSession ? -1 : 1;
+      const aNext = a.nextClassAt ? new Date(a.nextClassAt).getTime() : Number.POSITIVE_INFINITY;
+      const bNext = b.nextClassAt ? new Date(b.nextClassAt).getTime() : Number.POSITIVE_INFINITY;
+      return aNext - bNext;
+    });
 
-    upcomingClasses = upcomingClasses.slice(0, 3);
-
+    upcomingClasses = upcomingClasses.slice(0, 5);
+    const nextClass = upcomingClasses[0] || null;
 
     res.json({
       trainer: {
@@ -146,7 +181,8 @@ export const trainerBootstrap = async (req, res) => {
       },
       activeBatches,
       completedBatches,
-      upcomingClasses
+      upcomingClasses,
+      nextClass,
     });
   } catch (err) {
     console.error(err);
@@ -465,5 +501,95 @@ export const toggleSectionCompletion = async (req, res) => {
   } catch (err) {
     console.error("Toggle error:", err);
     res.status(500).json({ message: "Toggle failed" });
+  }
+};
+
+/**
+ * @desc    Mark a curriculum topic complete / incomplete during live class
+ * @route   POST /api/trainer/trainer-topic-progress
+ * @access  Private (Trainer)
+ */
+export const updateTopicProgress = async (req, res) => {
+  try {
+    let { batchId, moduleIndex, sectionIndex, courseId, topicStatus, topicComment } = req.body;
+    const trainerId = req.user.id;
+
+    if (!batchId) return res.status(400).json({ message: "batchId required" });
+
+    const allowed = ["pending", "completed", "incomplete"];
+    if (!allowed.includes(topicStatus)) {
+      return res.status(400).json({ message: "topicStatus must be pending, completed, or incomplete" });
+    }
+
+    const comment = typeof topicComment === "string" ? topicComment.trim() : "";
+    if (topicStatus === "incomplete" && !comment) {
+      return res.status(400).json({ message: "Comment is required when marking a topic incomplete" });
+    }
+
+    moduleIndex = moduleIndex !== undefined ? parseInt(moduleIndex, 10) : undefined;
+    sectionIndex = sectionIndex !== undefined ? parseInt(sectionIndex, 10) : undefined;
+
+    if (moduleIndex === undefined || Number.isNaN(moduleIndex) || sectionIndex === undefined || Number.isNaN(sectionIndex)) {
+      return res.status(400).json({ message: "moduleIndex and sectionIndex must be valid integers" });
+    }
+
+    const batch = await Batch.findById(batchId);
+    if (!batch) return res.status(404).json({ message: "Batch not found" });
+
+    if (!canManageBatch(req, batch)) {
+      return denyAccess(res, "You do not have permission to update topic progress for this batch");
+    }
+
+    const primaryCourseId = String(batch.course?._id || batch.course);
+    const resolvedCourseId = courseId ? String(courseId) : primaryCourseId;
+    const matchOpts = {
+      courseId: resolvedCourseId,
+      moduleIndex,
+      sectionIndex,
+      primaryCourseId,
+    };
+
+    const now = new Date();
+    const progressIndex = findSectionProgressIndex(batch.sectionProgress, matchOpts);
+
+    if (progressIndex > -1) {
+      const entry = batch.sectionProgress[progressIndex];
+      if (!entry.courseId) entry.courseId = resolvedCourseId;
+      entry.topicStatus = topicStatus;
+      entry.topicComment = topicStatus === "incomplete" ? comment : (topicStatus === "completed" ? "" : comment);
+      entry.topicUpdatedAt = now;
+      entry.topicUpdatedBy = trainerId;
+
+      // Completing a topic also unlocks it for students
+      if (topicStatus === "completed" && !entry.isCompleted) {
+        entry.isCompleted = true;
+        entry.completedBy = trainerId;
+        entry.completionTime = now;
+      }
+    } else {
+      batch.sectionProgress.push({
+        courseId: resolvedCourseId,
+        moduleIndex,
+        sectionIndex,
+        isCompleted: topicStatus === "completed",
+        completedBy: topicStatus === "completed" ? trainerId : undefined,
+        completionTime: topicStatus === "completed" ? now : undefined,
+        topicStatus,
+        topicComment: topicStatus === "incomplete" ? comment : "",
+        topicUpdatedAt: now,
+        topicUpdatedBy: trainerId,
+      });
+    }
+
+    await batch.save();
+
+    const updatedEntry = batch.sectionProgress.find((p) =>
+      matchesSectionProgress(p, matchOpts)
+    );
+
+    res.json({ msg: "Topic progress updated", sectionProgress: updatedEntry, batchId: batch._id });
+  } catch (err) {
+    console.error("updateTopicProgress error:", err);
+    res.status(500).json({ message: "Failed to update topic progress" });
   }
 };

@@ -20,6 +20,38 @@ function computeJoinStatus(startTime, joinedAt) {
     return diff <= graceMs ? "Present" : "Late";
 }
 
+function buildRoster(batch) {
+    return (batch.students || []).map((student) => ({
+        student: student._id || student,
+        status: "Absent",
+        joinedAt: null,
+        leftAt: null,
+    }));
+}
+
+function requireMeetLink(batch) {
+    return Boolean(batch?.meetLink && String(batch.meetLink).trim());
+}
+
+function isJitsiMeetLink(link) {
+    return /meet\.jit\.si/i.test(String(link || ""));
+}
+
+function assertGoogleMeetLink(batch, res) {
+    if (!requireMeetLink(batch)) {
+        res.status(400).json({ message: "No Google Meet link configured for this batch" });
+        return false;
+    }
+    if (isJitsiMeetLink(batch.meetLink)) {
+        res.status(400).json({
+            message:
+                "This batch still has a Jitsi link. Update the batch meet link to a Google Meet URL (https://meet.google.com/...).",
+        });
+        return false;
+    }
+    return true;
+}
+
 /**
  * @desc    Start a new class session
  * @route   POST /api/class-session/start
@@ -59,25 +91,26 @@ export async function startClass(req, res) {
 
         const now = new Date();
 
-        // Create attendance array with all students marked as Absent
-        const attendance = batch.students.map((student) => ({
-            student: student._id,
-            status: "Absent",
-            joinedAt: null,
-        }));
+        if (!assertGoogleMeetLink(batch, res)) return;
 
-        // Create new class session
         const session = await ClassSession.create({
             batch: batchId,
             trainer: trainerId,
             date: now,
             startTime: now,
             trainerJoinedAt: now,
-            attendance,
+            attendance: buildRoster(batch),
         });
 
         const populatedSession = await populateSession(session._id);
-        res.status(201).json(populatedSession);
+        const sessionDoc =
+            typeof populatedSession?.toObject === "function"
+                ? populatedSession.toObject()
+                : populatedSession;
+        res.status(201).json({
+            ...sessionDoc,
+            meetLink: batch.meetLink,
+        });
     } catch (error) {
         console.error("Start class error:", error);
         res.status(500).json({ message: "Failed to start class session" });
@@ -104,9 +137,7 @@ export async function joinClass(req, res) {
             return res.status(404).json({ message: "Batch not found" });
         }
 
-        if (!batch.meetLink) {
-            return res.status(400).json({ message: "No meet link configured for this batch" });
-        }
+        if (!assertGoogleMeetLink(batch, res)) return;
 
         const now = new Date();
 
@@ -122,19 +153,13 @@ export async function joinClass(req, res) {
             let session = await ClassSession.findOne({ batch: batchId, endTime: null });
 
             if (!session) {
-                const attendance = batch.students.map((student) => ({
-                    student: student._id,
-                    status: "Absent",
-                    joinedAt: null,
-                }));
-
                 session = await ClassSession.create({
                     batch: batchId,
                     trainer: userId,
                     date: now,
                     startTime: now,
                     trainerJoinedAt: now,
-                    attendance,
+                    attendance: buildRoster(batch),
                 });
             } else if (!session.trainerJoinedAt) {
                 session.trainerJoinedAt = now;
@@ -150,7 +175,7 @@ export async function joinClass(req, res) {
             });
         }
 
-        // ── Student join: require active session, auto-mark Present/Late ──
+        // ── Student join: require active session; mark Present/Late (JWT identity) ──
         if (role === "student") {
             const isEnrolled = batch.students.some(
                 (s) => String(s._id) === String(userId)
@@ -173,18 +198,20 @@ export async function joinClass(req, res) {
                 return res.status(404).json({ message: "You are not in this class session roster" });
             }
 
-            // First join only — keep original joinedAt / status on re-joins
+            // First join only — no duplicate Present/Late flips
             if (!entry.joinedAt) {
                 entry.joinedAt = now;
                 entry.status = computeJoinStatus(session.startTime, now);
                 await session.save();
             }
 
+            const populated = await populateSession(session._id);
             return res.json({
                 meetLink: batch.meetLink,
                 role: "student",
                 joinedAt: entry.joinedAt,
                 status: entry.status,
+                session: populated,
             });
         }
 

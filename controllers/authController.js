@@ -69,8 +69,14 @@ export const login = async (req, res) => {
   try {
     const { email, password } = req.body;
     const rateLimitKey = res.locals.loginRateLimitKey;
+    const normalizedEmail = String(email || "").trim().toLowerCase();
 
-    const user = await User.findOne({ email });
+    // Case-insensitive match so mixed-case stored emails still login
+    const escaped = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const user = await User.findOne({
+      email: { $regex: `^${escaped}$`, $options: "i" },
+    }).select("name email password role canAccessRecordings");
+
     if (!user) {
       recordLoginFailure(rateLimitKey);
       return sendError(res, 401, "Invalid email or password", { code: "INVALID_CREDENTIALS" });

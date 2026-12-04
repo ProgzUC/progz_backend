@@ -8,30 +8,21 @@ import {
   dispatch,
   notifyAdminsQuiet,
 } from "../services/notificationService.js";
+import {
+  parseClassHm,
+  classZonedParts,
+  isSessionCurrentlyLive,
+} from "../utils/getNextClassDate.js";
 
 const ATTENDANCE_THRESHOLD = Number(process.env.ATTENDANCE_WARNING_THRESHOLD || 75);
 const MIN_SESSIONS = Number(process.env.ATTENDANCE_WARNING_MIN_SESSIONS || 3);
 const REMINDER_LEAD_MINUTES = Number(process.env.CLASS_REMINDER_LEAD_MINUTES || 30);
+/** Also email in the first N minutes after start if the pre-class window was missed */
+const REMINDER_GRACE_MINUTES = Number(process.env.CLASS_REMINDER_GRACE_MINUTES || 10);
 /** Minutes after scheduled start during which cron may auto-create a session */
 const AUTO_START_WINDOW_MINUTES = Number(process.env.CLASS_AUTO_START_WINDOW_MINUTES || 20);
 
-const zonedParts = (date, timeZone) => {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: timeZone || "Asia/Kolkata",
-    weekday: "long",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const map = {};
-  for (const part of parts) {
-    if (part.type !== "literal") map[part.type] = part.value;
-  }
-  return map;
-};
+const zonedParts = (date, timeZone) => classZonedParts(date, timeZone || "Asia/Kolkata");
 
 const isoWeekKey = (date, timeZone) => {
   const parts = zonedParts(date, timeZone);
@@ -43,14 +34,7 @@ const isoWeekKey = (date, timeZone) => {
   return `${local.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
 };
 
-const parseHm = (value) => {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || "").trim());
-  if (!match) return null;
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-  if (hour > 23 || minute > 59) return null;
-  return { hour, minute };
-};
+const parseHm = parseClassHm;
 
 const minutesUntilClass = (batch, now = new Date()) => {
   const days = batch.daysOfWeek || [];
@@ -143,6 +127,7 @@ export const runAutoStartSessions = async () => {
         student: studentId,
         status: "Absent",
         joinedAt: null,
+        leftAt: null,
       })),
     });
     started += 1;
@@ -152,6 +137,39 @@ export const runAutoStartSessions = async () => {
     logger.info(`Auto-started ${started} class session(s) for scheduled classes`);
   }
   return { sessionsStarted: started };
+};
+
+/**
+ * Close leftover ClassSessions that are still open after the class day / window.
+ * Prevents student LIVE NOW popup from sticking on the wrong batch.
+ */
+export const runAutoEndStaleSessions = async () => {
+  const openSessions = await ClassSession.find({ endTime: null })
+    .populate("batch", "name classTiming daysOfWeek")
+    .select("_id batch startTime")
+    .lean();
+
+  let ended = 0;
+  const now = new Date();
+
+  for (const session of openSessions) {
+    const batch = session.batch;
+    if (!batch) {
+      await ClassSession.updateOne({ _id: session._id }, { $set: { endTime: now } });
+      ended += 1;
+      continue;
+    }
+
+    if (isSessionCurrentlyLive(session, batch, now)) continue;
+
+    await ClassSession.updateOne({ _id: session._id }, { $set: { endTime: now } });
+    ended += 1;
+  }
+
+  if (ended) {
+    logger.info(`Auto-ended ${ended} stale class session(s)`);
+  }
+  return { sessionsEnded: ended };
 };
 
 export const runClassReminders = async () => {
@@ -166,9 +184,31 @@ export const runClassReminders = async () => {
   let sent = 0;
   for (const batch of batches) {
     const remaining = minutesUntilClass(batch);
-    if (remaining == null || remaining <= 0 || remaining > REMINDER_LEAD_MINUTES) continue;
+    if (remaining == null) continue;
 
     const tz = batch.classTiming?.timezone || "Asia/Kolkata";
+    const startHm = parseHm(batch.classTiming?.startTime);
+    const endHm = parseHm(batch.classTiming?.endTime);
+    let minutesUntilEnd = null;
+    if (endHm && startHm) {
+      const parts = zonedParts(new Date(), tz);
+      const nowMinutes = Number(parts.hour) * 60 + Number(parts.minute);
+      let endMinutes = endHm.hour * 60 + endHm.minute;
+      const startMinutes = startHm.hour * 60 + startHm.minute;
+      if (endMinutes <= startMinutes) endMinutes += 24 * 60;
+      minutesUntilEnd = endMinutes - nowMinutes;
+    }
+
+    // Pre-class lead, brief post-start grace, or full live window until endTime (dedup = 1 mail/day)
+    const inPreWindow = remaining > 0 && remaining <= REMINDER_LEAD_MINUTES;
+    const inGraceWindow = remaining <= 0 && remaining >= -REMINDER_GRACE_MINUTES;
+    const inLiveWindow =
+      remaining <= 0 &&
+      (minutesUntilEnd == null
+        ? remaining >= -AUTO_START_WINDOW_MINUTES
+        : minutesUntilEnd >= 0);
+    if (!inPreWindow && !inGraceWindow && !inLiveWindow) continue;
+
     const dateKey = localDateKey(new Date(), tz);
     const studentIds = (batch.students || []).map((s) => s._id || s).filter(Boolean);
     const trainerIds = (batch.trainers || [])
@@ -183,19 +223,28 @@ export const runClassReminders = async () => {
       batchId,
       startTime: batch.classTiming.startTime,
       dateKey,
+      remaining,
     };
 
-    // Email-only — CTA opens portal Join (records attendance) then meet link
+    const started = remaining <= 0;
+    const title = started
+      ? `${batch.name} has started`
+      : `${batch.name} starts soon`;
+    const body = started
+      ? `Class is live now (${timing}). Join from the portal to mark attendance.${meet}`
+      : `Class begins at ${timing} today.${meet}`;
+
+    // Persist in_app (hidden from bell) so dedup works; email is the user-facing channel
     if (studentIds.length) {
       await dispatch({
         userIds: studentIds.map(String),
         type: NOTIFICATION_TYPES.CLASS_REMINDER,
-        title: `${batch.name} starts soon`,
-        body: `Class begins at ${timing} today.${meet}`,
+        title,
+        body,
         link: `/student-dashboard/my-courses?joinBatch=${batchId}`,
         ctaLabel: "Join Class",
         metadata,
-        channels: ["email"],
+        channels: ["in_app", "email"],
         dedupKey: `class_reminder:${batch._id}:${dateKey}:student`,
       });
     }
@@ -204,12 +253,12 @@ export const runClassReminders = async () => {
       await dispatch({
         userIds: trainerIds.map(String),
         type: NOTIFICATION_TYPES.CLASS_REMINDER,
-        title: `${batch.name} starts soon`,
-        body: `Class begins at ${timing} today.${meet}`,
+        title,
+        body,
         link: `/trainer-dashboard/?joinBatch=${batchId}`,
         ctaLabel: "Join Class",
         metadata,
-        channels: ["email"],
+        channels: ["in_app", "email"],
         dedupKey: `class_reminder:${batch._id}:${dateKey}:trainer`,
       });
     }

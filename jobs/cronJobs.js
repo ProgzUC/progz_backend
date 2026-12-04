@@ -6,6 +6,7 @@ import SystemMetric from "../models/SystemMetric.js";
 import {
   runClassReminders,
   runAutoStartSessions,
+  runAutoEndStaleSessions,
   runAttendanceWarnings,
   runWeeklyAdminDigest,
   runDailyAdminDigest,
@@ -52,6 +53,11 @@ export const initCronJobs = () => {
     // Seed dummy data if needed
     seedHistoricalMetricsIfEmpty();
 
+    // Close leftover open sessions immediately so LIVE NOW popup is correct
+    runAutoEndStaleSessions().catch((error) => {
+        console.error("❌ Startup stale-session cleanup failed:", error);
+    });
+
     // Run every 30 minutes (skip when Zen API is not configured)
     cron.schedule('*/30 * * * *', async () => {
         if (!isZenConfigured()) {
@@ -91,7 +97,7 @@ export const initCronJobs = () => {
         }
     });
 
-    // Class reminders (~30 min before) + auto-start sessions at class time
+    // Class reminders (~30 min before) + auto-start/end sessions
     cron.schedule("*/10 * * * *", async () => {
         try {
             await runClassReminders();
@@ -102,6 +108,11 @@ export const initCronJobs = () => {
             await runAutoStartSessions();
         } catch (error) {
             console.error("❌ Auto-start class session job failed:", error);
+        }
+        try {
+            await runAutoEndStaleSessions();
+        } catch (error) {
+            console.error("❌ Auto-end stale class session job failed:", error);
         }
     });
 

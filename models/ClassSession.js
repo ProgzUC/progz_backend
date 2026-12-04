@@ -48,8 +48,13 @@ const classSessionSchema = new mongoose.Schema(
                     enum: ["Present", "Absent", "Late"],
                     default: "Absent",
                 },
-                /** When the student first clicked Join Class */
+                /** When the student first joined via app (Google Meet open flow) */
                 joinedAt: {
+                    type: Date,
+                    default: null,
+                },
+                /** Optional leave timestamp (manual / future use) */
+                leftAt: {
                     type: Date,
                     default: null,
                 },

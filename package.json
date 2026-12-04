@@ -23,7 +23,9 @@
     "start": "node server.js",
     "seed:student": "node scripts/seedDemoStudent.js",
     "seed:trainer": "node scripts/seedDemoTrainer.js",
-    "seed:demo": "node scripts/seedDemoUsers.js"
+    "seed:demo": "node scripts/seedDemoUsers.js",
+    "seed:gmeet": "node scripts/seedGoogleMeetTestBatch.js",
+    "migrate:gmeet-links": "node scripts/migrateJitsiMeetLinksToGoogle.js"
   },
   "devDependencies": {
     "mongodb-memory-server": "^11.3.0",
