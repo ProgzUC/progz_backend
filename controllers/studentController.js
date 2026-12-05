@@ -1,13 +1,18 @@
 import User from "../models/User.js";
 import Course from "../models/Course.js";
 import Batch from "../models/Batch.js";
+import ClassSession from "../models/ClassSession.js";
 import bcrypt from "bcryptjs";
 import { validatePassword } from "../utils/passwordValidation.js";
 import { revokeRefreshToken } from "../utils/refreshTokenStore.js";
 import { clearAuthCookies } from "../utils/cookieAuth.js";
 import { filterCompletedForCourse } from "../utils/batchCourses.js";
 import { isProperlyEnrolled } from "../utils/studentCourseAccess.js";
-import { getNextClassDate } from "../utils/getNextClassDate.js";
+import {
+  getNextClassDate,
+  isSessionCurrentlyLive,
+  getLiveWindowEnd,
+} from "../utils/getNextClassDate.js";
 
 function plainText(html) {
     if (!html) return "";
@@ -110,11 +115,19 @@ function pickContinueLearning(enrolledCourses) {
 }
 
 function pickNextClass(enrolledCourses) {
+    const live = enrolledCourses.filter((course) => course.isLiveSession);
     const upcoming = enrolledCourses
-        .filter((course) => course.nextClassAt)
+        .filter((course) => course.nextClassAt || course.isLiveSession)
         .slice()
-        .sort((a, b) => new Date(a.nextClassAt) - new Date(b.nextClassAt));
-    const course = upcoming[0];
+        .sort((a, b) => {
+            if (Boolean(a.isLiveSession) !== Boolean(b.isLiveSession)) {
+                return a.isLiveSession ? -1 : 1;
+            }
+            const aNext = a.nextClassAt ? new Date(a.nextClassAt).getTime() : Number.POSITIVE_INFINITY;
+            const bNext = b.nextClassAt ? new Date(b.nextClassAt).getTime() : Number.POSITIVE_INFINITY;
+            return aNext - bNext;
+        });
+    const course = (live[0] || upcoming[0]);
     if (!course) return null;
     return {
         courseId: course.courseId,
@@ -125,6 +138,9 @@ function pickNextClass(enrolledCourses) {
         classTiming: course.classTiming,
         daysOfWeek: course.daysOfWeek,
         meetLink: course.meetLink,
+        isLiveSession: Boolean(course.isLiveSession),
+        liveSessionId: course.liveSessionId || null,
+        liveSessionStartedAt: course.liveSessionStartedAt || null,
     };
 }
 
@@ -338,6 +354,74 @@ export async function getStudentCourses(req, res) {
 
         if (!user) return res.status(404).json({ message: "User not found" });
 
+        const batchIds = [
+            ...new Set(
+                (user.enrolledCourses || [])
+                    .map((ec) => String(ec?.batch?._id || ec?.batch || ""))
+                    .filter((id) => id && /^[a-f\d]{24}$/i.test(id))
+            ),
+        ];
+
+        const openSessions = batchIds.length
+            ? await ClassSession.find({
+                  batch: { $in: batchIds },
+                  endTime: null,
+              })
+                  .select("_id batch startTime trainerJoinedAt")
+                  .lean()
+            : [];
+
+        // Auto-close sessions that are past the batch schedule end (stale LIVE sessions)
+        const batchesForTiming = batchIds.length
+            ? await Batch.find({ _id: { $in: batchIds } })
+                  .select("_id classTiming")
+                  .lean()
+            : [];
+        const timingByBatch = new Map(
+            batchesForTiming.map((b) => [String(b._id), b.classTiming || null])
+        );
+
+        const liveByBatch = new Map();
+        const staleSessionIds = [];
+        const istDayKey = (value) => {
+            try {
+                return new Intl.DateTimeFormat("en-CA", {
+                    timeZone: "Asia/Kolkata",
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                }).format(value instanceof Date ? value : new Date(value));
+            } catch {
+                return null;
+            }
+        };
+        const todayKey = istDayKey(new Date());
+        for (const session of openSessions) {
+            const batchKey = String(session.batch);
+            const timing = timingByBatch.get(batchKey);
+            const sessionDay = session.startTime ? istDayKey(session.startTime) : null;
+            const sameDay = !sessionDay || !todayKey || sessionDay === todayKey;
+            if (isSessionCurrentlyLive(session, timing) && sameDay) {
+                liveByBatch.set(batchKey, session);
+            } else {
+                const endAt = getLiveWindowEnd(session.startTime, timing) || new Date();
+                staleSessionIds.push({ id: session._id, endAt });
+            }
+        }
+
+        if (staleSessionIds.length) {
+            await Promise.all(
+                staleSessionIds.map(({ id, endAt }) =>
+                    ClassSession.updateOne(
+                        { _id: id, endTime: null },
+                        { $set: { endTime: endAt } }
+                    ).catch((err) =>
+                        console.error("Failed to auto-end stale class session", id, err)
+                    )
+                )
+            );
+        }
+
         const enrolledCourses = [];
 
         for (const ec of user.enrolledCourses || []) {
@@ -387,12 +471,21 @@ export async function getStudentCourses(req, res) {
                 }),
             }));
 
+            const batchId = batch?._id || null;
+            const liveSession = batchId ? liveByBatch.get(String(batchId)) : null;
+            // Always use schedule clock (IST) for nextClassAt — never swap in session.startTime
+            // (that caused 17:56 UTC → 11:26 PM IST on the student popup).
+            const nextClassAt = resolveNextClassAt(batch);
+            const nextIsToday =
+                Boolean(nextClassAt) && istDayKey(nextClassAt) === todayKey;
+            const isLiveSession = Boolean(liveSession && nextIsToday);
+
             enrolledCourses.push({
                 courseId: courseDoc?._id,
                 courseName: courseDoc?.courseName,
                 thumbnail: courseDoc?.thumbnail || null,
                 courseImage: courseDoc?.thumbnail || null,
-                batchId: batch?._id || null,
+                batchId,
                 batchName: batch?.name || null,
                 meetLink: batch?.meetLink || null,
                 classTiming: batch?.classTiming || null,
@@ -402,7 +495,13 @@ export async function getStudentCourses(req, res) {
                 totalLessons: totalSections,
                 completedLessons,
                 progressPercentage,
-                nextClassAt: resolveNextClassAt(batch),
+                nextClassAt,
+                isLiveSession,
+                liveSessionId: isLiveSession ? liveSession?._id || null : null,
+                liveSessionStartedAt:
+                    isLiveSession && liveSession?.startTime
+                        ? new Date(liveSession.startTime).toISOString()
+                        : null,
                 continueLesson: pickContinueLesson(modules),
                 modules,
             });
@@ -626,14 +725,11 @@ export async function getCourseProgress(req, res) {
                 thumbnail: course.thumbnail,
                 instructor: course.instructor,
 
-                // ADD THIS - Full modules with all section data
-                modules: (course.modules || []).map((module, modIdx) => ({
-                    moduleName: module.title || module.moduleName,
-                    title: module.title || module.moduleName,
-                    sections: (module.sections || []).map((section, secIdx) => {
-                        // Check if completed
+                // Full modules with section data + module-level videos (when unlocked)
+                modules: (course.modules || []).map((module, modIdx) => {
+                    const sections = (module.sections || []).map((section, secIdx) => {
                         const isCompleted = completedList.some(
-                            c => c.moduleIndex === modIdx && c.sectionIndex === secIdx
+                            (c) => c.moduleIndex === modIdx && c.sectionIndex === secIdx
                         );
 
                         const rawVideos = section.videoReferences || section.videos || [];
@@ -643,7 +739,6 @@ export async function getCourseProgress(req, res) {
                             sectionName: section.sectionName || section.title,
                             title: section.title || section.sectionName,
 
-                            // Section content - CRITICAL for lesson view
                             learningMaterialNotes: section.learningMaterialNotes || section.notes || "",
                             notes: section.notes || section.learningMaterialNotes || "",
                             learningMaterialFile: section.learningMaterialFile || [],
@@ -657,10 +752,28 @@ export async function getCourseProgress(req, res) {
                             videoReferences: videos,
                             recordingsLocked: !canAccessRecordings && rawVideos.length > 0,
 
-                            isCompleted
+                            isCompleted,
                         };
-                    })
-                }))
+                    });
+
+                    // Module videos unlock when any lesson in the module is released
+                    const moduleUnlocked = sections.some((s) => s.isCompleted === true);
+                    const rawModuleVideos = module.videoReferences || module.videos || [];
+                    const moduleVideos =
+                        moduleUnlocked && canAccessRecordings ? rawModuleVideos : [];
+                    const moduleRecordingsLocked =
+                        moduleUnlocked && !canAccessRecordings && rawModuleVideos.length > 0;
+
+                    return {
+                        moduleName: module.title || module.moduleName,
+                        title: module.title || module.moduleName,
+                        videos: moduleVideos,
+                        videoReferences: moduleVideos,
+                        recordingsLocked: moduleRecordingsLocked,
+                        moduleUnlocked,
+                        sections,
+                    };
+                })
             },
             enrollment,
             enrollmentDate: enrollment?.enrolledAt,

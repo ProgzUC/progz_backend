@@ -40,10 +40,67 @@ test("batch course ids prefer the courses list and fall back to the primary cour
 });
 
 test("next class is the upcoming matching weekday", () => {
-  const next = getNextClassDate(["Monday", "Wednesday", "Friday"], { startTime: "23:59" });
+  const next = getNextClassDate(["Monday", "Wednesday", "Friday"], {
+    startTime: "23:59",
+    timezone: "Asia/Kolkata",
+  });
   assert.ok(next instanceof Date);
-  assert.ok(next > new Date());
+  assert.ok(next.getTime() + 90 * 60 * 1000 > Date.now());
   assert.equal(getNextClassDate([], { startTime: "10:00" }), null);
+});
+
+test("next class finds same weekday next week after today's window ends", () => {
+  const now = new Date();
+  const weekday = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+  }).format(now);
+  // Class that already finished earlier today (01:00–02:00 IST)
+  const next = getNextClassDate([weekday], {
+    startTime: "01:00",
+    endTime: "02:00",
+    timezone: "Asia/Kolkata",
+  });
+  assert.ok(next instanceof Date, "expected next week's class");
+  assert.ok(next.getTime() > Date.now(), "next occurrence should be in the future");
+  const nextWeekday = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+  }).format(next);
+  assert.equal(nextWeekday, weekday);
+});
+
+test("next class stays visible during live window after start", () => {
+  const now = new Date();
+  const weekday = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+  }).format(now);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const map = Object.fromEntries(parts.filter((p) => p.type !== "literal").map((p) => [p.type, p.value]));
+  const hour = Number(map.hour);
+  const minute = Number(map.minute);
+  // Class started 15 minutes ago, ends in 45 minutes
+  const startMinuteTotal = hour * 60 + minute - 15;
+  const endMinuteTotal = hour * 60 + minute + 45;
+  const sh = Math.floor(((startMinuteTotal % 1440) + 1440) % 1440 / 60);
+  const sm = ((startMinuteTotal % 1440) + 1440) % 1440 % 60;
+  const eh = Math.floor(((endMinuteTotal % 1440) + 1440) % 1440 / 60);
+  const em = ((endMinuteTotal % 1440) + 1440) % 1440 % 60;
+  const startTime = `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}`;
+  const endTime = `${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")}`;
+  const next = getNextClassDate([weekday], {
+    startTime,
+    endTime,
+    timezone: "Asia/Kolkata",
+  });
+  assert.ok(next instanceof Date, "expected live class to still resolve");
+  assert.ok(next.getTime() <= Date.now(), "start should be in the past");
 });
 
 test("role helpers keep course and batch management with the assigned staff", () => {

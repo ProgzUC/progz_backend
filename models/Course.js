@@ -39,6 +39,8 @@ const enrollmentSchema = new mongoose.Schema({
 
 const moduleSchema = new mongoose.Schema({
   title: { type: String, required: true, trim: true },
+  /** Module-level video links (YouTube / Drive), separate from section videos */
+  videoReferences: [String],
   sections: [sectionSchema],
 });
 

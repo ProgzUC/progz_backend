@@ -1,8 +1,9 @@
 import ClassSession from "../models/ClassSession.js";
 import Batch from "../models/Batch.js";
 import { canManageBatch, denyAccess } from "../utils/authorizationHelpers.js";
-import { warnAtRiskStudents } from "../jobs/notificationJobs.js";
+import { warnAtRiskStudents, notifyAdminClassDayEnded } from "../jobs/notificationJobs.js";
 import { buildDailyReport } from "../services/dailyReportService.js";
+import { getNextClassDate } from "../utils/getNextClassDate.js";
 
 /** Minutes after session start before a join is marked Late */
 const LATE_GRACE_MINUTES = 10;
@@ -18,6 +19,38 @@ function computeJoinStatus(startTime, joinedAt) {
     const graceMs = LATE_GRACE_MINUTES * 60 * 1000;
     const diff = new Date(joinedAt) - new Date(startTime);
     return diff <= graceMs ? "Present" : "Late";
+}
+
+function buildRoster(batch) {
+    return (batch.students || []).map((student) => ({
+        student: student._id || student,
+        status: "Absent",
+        joinedAt: null,
+        leftAt: null,
+    }));
+}
+
+function requireMeetLink(batch) {
+    return Boolean(batch?.meetLink && String(batch.meetLink).trim());
+}
+
+function isJitsiMeetLink(link) {
+    return /meet\.jit\.si/i.test(String(link || ""));
+}
+
+function assertGoogleMeetLink(batch, res) {
+    if (!requireMeetLink(batch)) {
+        res.status(400).json({ message: "No Google Meet link configured for this batch" });
+        return false;
+    }
+    if (isJitsiMeetLink(batch.meetLink)) {
+        res.status(400).json({
+            message:
+                "This batch still has a Jitsi link. Update the batch meet link to a Google Meet URL (https://meet.google.com/...).",
+        });
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -59,25 +92,26 @@ export async function startClass(req, res) {
 
         const now = new Date();
 
-        // Create attendance array with all students marked as Absent
-        const attendance = batch.students.map((student) => ({
-            student: student._id,
-            status: "Absent",
-            joinedAt: null,
-        }));
+        if (!assertGoogleMeetLink(batch, res)) return;
 
-        // Create new class session
         const session = await ClassSession.create({
             batch: batchId,
             trainer: trainerId,
             date: now,
             startTime: now,
             trainerJoinedAt: now,
-            attendance,
+            attendance: buildRoster(batch),
         });
 
         const populatedSession = await populateSession(session._id);
-        res.status(201).json(populatedSession);
+        const sessionDoc =
+            typeof populatedSession?.toObject === "function"
+                ? populatedSession.toObject()
+                : populatedSession;
+        res.status(201).json({
+            ...sessionDoc,
+            meetLink: batch.meetLink,
+        });
     } catch (error) {
         console.error("Start class error:", error);
         res.status(500).json({ message: "Failed to start class session" });
@@ -104,9 +138,7 @@ export async function joinClass(req, res) {
             return res.status(404).json({ message: "Batch not found" });
         }
 
-        if (!batch.meetLink) {
-            return res.status(400).json({ message: "No meet link configured for this batch" });
-        }
+        if (!assertGoogleMeetLink(batch, res)) return;
 
         const now = new Date();
 
@@ -122,19 +154,13 @@ export async function joinClass(req, res) {
             let session = await ClassSession.findOne({ batch: batchId, endTime: null });
 
             if (!session) {
-                const attendance = batch.students.map((student) => ({
-                    student: student._id,
-                    status: "Absent",
-                    joinedAt: null,
-                }));
-
                 session = await ClassSession.create({
                     batch: batchId,
                     trainer: userId,
                     date: now,
                     startTime: now,
                     trainerJoinedAt: now,
-                    attendance,
+                    attendance: buildRoster(batch),
                 });
             } else if (!session.trainerJoinedAt) {
                 session.trainerJoinedAt = now;
@@ -150,7 +176,7 @@ export async function joinClass(req, res) {
             });
         }
 
-        // ── Student join: require active session, auto-mark Present/Late ──
+        // ── Student join: require active session; mark Present/Late (JWT identity) ──
         if (role === "student") {
             const isEnrolled = batch.students.some(
                 (s) => String(s._id) === String(userId)
@@ -173,18 +199,20 @@ export async function joinClass(req, res) {
                 return res.status(404).json({ message: "You are not in this class session roster" });
             }
 
-            // First join only — keep original joinedAt / status on re-joins
+            // First join only — no duplicate Present/Late flips
             if (!entry.joinedAt) {
                 entry.joinedAt = now;
                 entry.status = computeJoinStatus(session.startTime, now);
                 await session.save();
             }
 
+            const populated = await populateSession(session._id);
             return res.json({
                 meetLink: batch.meetLink,
                 role: "student",
                 joinedAt: entry.joinedAt,
                 status: entry.status,
+                session: populated,
             });
         }
 
@@ -286,19 +314,42 @@ export async function endClass(req, res) {
             console.error("Attendance warning after class end failed:", err);
         });
 
+        // Today's class done → next class time for students; admin gets a notice
+        Batch.findById(session.batch)
+            .select("name classTiming daysOfWeek")
+            .lean()
+            .then((batch) => {
+                if (batch) notifyAdminClassDayEnded(batch, { reason: "ended" });
+            })
+            .catch((err) => {
+                console.error("Admin class-ended notify failed:", err);
+            });
+
         // Calculate duration
         const duration = Math.floor((session.endTime - session.startTime) / 1000 / 60); // minutes
 
         // Return populated session with duration
         const populatedSession = await ClassSession.findById(session._id)
-            .populate("batch", "name")
+            .populate("batch", "name classTiming daysOfWeek")
             .populate("trainer", "name email")
             .populate("attendance.student", "name email")
             .lean();
 
+        let nextClassAt = null;
+        try {
+            const batchDoc = populatedSession?.batch;
+            const next = batchDoc
+                ? getNextClassDate(batchDoc.daysOfWeek, batchDoc.classTiming)
+                : null;
+            nextClassAt = next ? next.toISOString() : null;
+        } catch {
+            nextClassAt = null;
+        }
+
         res.json({
             ...populatedSession,
             duration: `${duration} minutes`,
+            nextClassAt,
         });
     } catch (error) {
         console.error("End class error:", error);

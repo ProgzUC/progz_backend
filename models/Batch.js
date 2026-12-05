@@ -74,12 +74,28 @@ const batchSchema = new mongoose.Schema(
         },
         moduleIndex: Number,
         sectionIndex: Number,
+        /** Student content unlock (legacy lock/unlock) */
         isCompleted: Boolean,
         completedBy: {
           type: mongoose.Schema.Types.ObjectId,
           ref: "User",
         },
         completionTime: Date,
+        /** Trainer classroom teaching progress — continues next session */
+        topicStatus: {
+          type: String,
+          enum: ["pending", "completed", "incomplete"],
+          default: "pending",
+        },
+        topicComment: {
+          type: String,
+          default: "",
+        },
+        topicUpdatedAt: Date,
+        topicUpdatedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+        },
       },
     ],
   },

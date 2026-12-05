@@ -6,6 +6,8 @@ import SystemMetric from "../models/SystemMetric.js";
 import {
   runClassReminders,
   runAutoStartSessions,
+  runAutoEndStaleSessions,
+  runMissedClassAdminAlerts,
   runAttendanceWarnings,
   runWeeklyAdminDigest,
   runDailyAdminDigest,
@@ -52,6 +54,11 @@ export const initCronJobs = () => {
     // Seed dummy data if needed
     seedHistoricalMetricsIfEmpty();
 
+    // Close leftover open sessions immediately so LIVE NOW popup is correct
+    runAutoEndStaleSessions().catch((error) => {
+        console.error("❌ Startup stale-session cleanup failed:", error);
+    });
+
     // Run every 30 minutes (skip when Zen API is not configured)
     cron.schedule('*/30 * * * *', async () => {
         if (!isZenConfigured()) {
@@ -91,8 +98,8 @@ export const initCronJobs = () => {
         }
     });
 
-    // Class reminders (~30 min before) + auto-start sessions at class time
-    cron.schedule("*/10 * * * *", async () => {
+    // Class reminders (~10 min before, IST) + auto-start/end sessions — every 5 min
+    cron.schedule("*/5 * * * *", async () => {
         try {
             await runClassReminders();
         } catch (error) {
@@ -103,7 +110,17 @@ export const initCronJobs = () => {
         } catch (error) {
             console.error("❌ Auto-start class session job failed:", error);
         }
-    });
+        try {
+            await runAutoEndStaleSessions();
+        } catch (error) {
+            console.error("❌ Auto-end stale class session job failed:", error);
+        }
+        try {
+            await runMissedClassAdminAlerts();
+        } catch (error) {
+            console.error("❌ Missed-class admin alert job failed:", error);
+        }
+    }, { timezone: "Asia/Kolkata" });
 
     // Daily attendance warnings at 18:00 IST
     cron.schedule("0 18 * * *", async () => {
@@ -136,5 +153,5 @@ export const initCronJobs = () => {
         }
     }, { timezone: "Asia/Kolkata" });
 
-    console.log("⏰ Cron jobs initialized (Sync: 30m, Metrics: 1h, Reminders+AutoStart: 10m, Attendance: 18:00 IST, DailyDigest: 19:00 IST, WeeklyDigest: Mon 09:00 IST)");
+    console.log("⏰ Cron jobs initialized (Sync: 30m, Metrics: 1h, Reminders+AutoStart: 5m / ~10min before IST, Attendance: 18:00 IST, DailyDigest: 19:00 IST, WeeklyDigest: Mon 09:00 IST)");
 };

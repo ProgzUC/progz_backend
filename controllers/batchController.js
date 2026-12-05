@@ -130,7 +130,7 @@ export const createBatch = async (req, res) => {
       classTiming: {
         startTime: classTiming.startTime,
         endTime: classTiming.endTime,
-        timezone: classTiming.timezone || "Asia/Kolkata",
+        timezone: "Asia/Kolkata",
       },
       meetLink,
       startDate,
@@ -215,12 +215,12 @@ export const getBatch = async (req, res) => {
     }
 };
 
-// @desc    Enroll student in batch
+// @desc    Enroll student in batch (optionally assign instructor/trainer too)
 // @route   POST /api/batches/:id/enroll
 // @access  Private (Admin/Trainer)
 export const enrollStudent = async (req, res) => {
     try {
-        const { studentId } = req.body;
+        const { studentId, instructorId } = req.body;
         const batchId = req.params.id;
 
         const batch = await Batch.findById(batchId);
@@ -233,14 +233,49 @@ export const enrollStudent = async (req, res) => {
         const student = await User.findById(studentId);
         if (!student) return res.status(404).json({ msg: "Student not found" });
 
+        let batchDirty = false;
+
         // Add to batch students array if not already there
         const alreadyInBatch = batch.students.some(
             (id) => String(id) === String(studentId)
         );
         if (!alreadyInBatch) {
             batch.students.push(studentId);
+            batchDirty = true;
+        }
+
+        // Attach instructor/trainer when provided (Enroll Students UI sends this)
+        let trainerAssigned = false;
+        if (instructorId) {
+            const instructor = await User.findById(instructorId);
+            const role = String(instructor?.role || "").toLowerCase();
+            if (!instructor || !["trainer", "instructor"].includes(role)) {
+                return res.status(400).json({ msg: "Selected instructor is not a valid trainer" });
+            }
+
+            const alreadyTrainer = (batch.trainers || []).some(
+                (t) => String(t.trainer) === String(instructorId)
+            );
+            if (!alreadyTrainer) {
+                batch.trainers.push({
+                    trainer: instructorId,
+                    assignedModules: [],
+                    isCurrent: true,
+                });
+                batchDirty = true;
+                trainerAssigned = true;
+            }
+        }
+
+        if (batchDirty) {
             await batch.save();
+        }
+
+        if (!alreadyInBatch) {
             await notifyBatchAssigned({ users: [student], batch, assignedAs: "student" });
+        }
+        if (trainerAssigned) {
+            await notifyBatchAssigned({ users: [instructorId], batch, assignedAs: "trainer" });
         }
 
         const courseIds = getBatchCourseIds(batch);
@@ -255,11 +290,17 @@ export const enrollStudent = async (req, res) => {
                 batchName: batch.name,
                 studentId,
                 studentEmail: student.email,
+                instructorId: instructorId || null,
                 courseIds,
             }
         });
 
-        res.json({ msg: "Student enrolled successfully", batch });
+        res.json({
+            msg: trainerAssigned
+                ? "Student enrolled and trainer assigned successfully"
+                : "Student enrolled successfully",
+            batch,
+        });
     } catch (error) {
         res.status(500).json({ msg: "Server error", error: error.message });
     }
@@ -334,10 +375,11 @@ export const manageTrainers = async (req, res) => {
             return denyAccess(res, "You do not have permission to manage trainers for this batch");
         }
 
-        // Validate trainers exist
+        // Validate trainers exist (same rules as createBatch)
         for (const t of trainers) {
             const trainerUser = await User.findById(t.trainer);
-            if (!trainerUser || trainerUser.role !== "trainer") {
+            const role = String(trainerUser?.role || "").toLowerCase();
+            if (!trainerUser || !["trainer", "instructor"].includes(role)) {
                 return res.status(400).json({ msg: `User ${t.trainer} is not a valid trainer` });
             }
         }
@@ -473,6 +515,53 @@ export const deleteBatch = async (req, res) => {
   }
 }
 
+const sanitizeDateOrUndef = (value) => {
+  if (value == null || value === "") return undefined;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+};
+
+const sanitizeTrainerRows = async (trainersInput) => {
+  if (!Array.isArray(trainersInput)) return null;
+
+  const rows = [];
+  for (const t of trainersInput) {
+    const trainerId = String(t?.trainer?._id || t?.trainer || "").trim();
+    if (!trainerId) {
+      return { error: "Each trainer entry must have trainer id" };
+    }
+
+    const trainerExists = await User.findById(trainerId).select("role").lean();
+    if (
+      !trainerExists ||
+      !["trainer", "instructor"].includes(String(trainerExists.role).toLowerCase())
+    ) {
+      return { error: `User is not a valid trainer: ${trainerId}` };
+    }
+
+    const assignedModules = Array.isArray(t.assignedModules)
+      ? t.assignedModules
+          .map((m) => Number(m))
+          .filter((m) => Number.isInteger(m) && m >= 0)
+      : [];
+
+    const row = {
+      trainer: trainerId,
+      assignedModules,
+      isCurrent: t.isCurrent !== undefined ? !!t.isCurrent : true,
+    };
+
+    const fromDate = sanitizeDateOrUndef(t.fromDate);
+    const toDate = sanitizeDateOrUndef(t.toDate);
+    if (fromDate) row.fromDate = fromDate;
+    if (toDate) row.toDate = toDate;
+
+    rows.push(row);
+  }
+
+  return { rows };
+};
+
 export const updateBatch = async (req, res) => {
   try {
     const batchId = req.params.id;
@@ -490,12 +579,11 @@ export const updateBatch = async (req, res) => {
     const previousStudentIds = (batch.students || []).map(String);
     const previousTrainerIds = (batch.trainers || []).map((t) => String(t.trainer));
     const previousStatus = batch.status;
+    const previousCourseIds = getBatchCourseIds(batch);
 
-    // Apply updates
+    // Scalar / simple fields
     const allowedFields = [
       "name",
-      "trainers",
-      "students",
       "classTiming",
       "meetLink",
       "startDate",
@@ -511,9 +599,53 @@ export const updateBatch = async (req, res) => {
       }
     });
 
+    // Class times are always India Standard Time
+    if (updates.classTiming !== undefined && batch.classTiming) {
+      batch.classTiming = {
+        startTime: batch.classTiming.startTime,
+        endTime: batch.classTiming.endTime,
+        timezone: "Asia/Kolkata",
+      };
+      batch.markModified("classTiming");
+    }
+
+    // Trainers — validate + sanitize so roster is never silently wiped by bad dates/ids
+    if (updates.trainers !== undefined) {
+      const sanitized = await sanitizeTrainerRows(updates.trainers);
+      if (sanitized?.error) {
+        return res.status(400).json({ msg: sanitized.error });
+      }
+      batch.trainers = sanitized.rows;
+      batch.markModified("trainers");
+    }
+
+    // Students — validate ids then assign
+    if (updates.students !== undefined) {
+      if (!Array.isArray(updates.students)) {
+        return res.status(400).json({ msg: "students must be an array" });
+      }
+      const studentIds = [
+        ...new Set(
+          updates.students
+            .map((s) => String(s?._id || s || "").trim())
+            .filter(Boolean)
+        ),
+      ];
+      if (studentIds.length) {
+        const count = await User.countDocuments({
+          _id: { $in: studentIds },
+          role: "student",
+        });
+        if (count !== studentIds.length) {
+          return res.status(400).json({ msg: "One or more students are invalid" });
+        }
+      }
+      batch.students = studentIds;
+      batch.markModified("students");
+    }
+
     // Multi / single course update — always keep course synced to courses[0]
     let coursesChanged = false;
-    const previousCourseIds = getBatchCourseIds(batch);
     if (updates.courses !== undefined || updates.course !== undefined) {
       const courseIds = resolveCourseIdsFromBody(updates);
       if (!courseIds.length) {
@@ -535,17 +667,33 @@ export const updateBatch = async (req, res) => {
       await syncBatchStudentsToCourses(batch, previousCourseIds);
     }
 
-    // Sync students to all courses if changed
+    // Sync students to all courses if roster changed
     if (Array.isArray(updates.students)) {
       const courseIds = getBatchCourseIds(batch);
-      for (const sId of updates.students) {
+      const nextStudentIds = (batch.students || []).map(String);
+      for (const sId of nextStudentIds) {
         const student = await User.findById(sId);
         if (!student) continue;
         await enrollStudentIntoCourses(student, batch._id, courseIds);
       }
-      const nextStudentIds = updates.students.map(String);
+
       const addedStudents = nextStudentIds.filter((id) => !previousStudentIds.includes(id));
       const removedStudents = previousStudentIds.filter((id) => !nextStudentIds.includes(id));
+
+      // Detach removed students from this batch on their enrollments
+      for (const sId of removedStudents) {
+        const student = await User.findById(sId);
+        if (!student) continue;
+        student.enrolledCourses = (student.enrolledCourses || []).filter(
+          (e) => String(e.batch) !== String(batch._id)
+        );
+        await student.save();
+        await Course.updateMany(
+          { "enrolledStudents.batchId": batch._id, "enrolledStudents.student": sId },
+          { $pull: { enrolledStudents: { student: sId, batchId: batch._id } } }
+        );
+      }
+
       if (addedStudents.length) {
         await notifyBatchAssigned({ users: addedStudents, batch, assignedAs: "student" });
       }
@@ -554,7 +702,7 @@ export const updateBatch = async (req, res) => {
       }
     }
 
-    if (updates.trainers) {
+    if (updates.trainers !== undefined) {
       const nextTrainerIds = (batch.trainers || []).map((t) => String(t.trainer));
       const addedTrainers = nextTrainerIds.filter((id) => !previousTrainerIds.includes(id));
       if (addedTrainers.length) {
@@ -573,11 +721,18 @@ export const updateBatch = async (req, res) => {
       });
     }
 
+    const populated = await Batch.findById(batch._id)
+      .populate("course", "courseName")
+      .populate("courses", "courseName")
+      .populate("students", "name email")
+      .populate("trainers.trainer", "name email");
+
     res.json({
       msg: "Batch updated successfully",
-      batch,
+      batch: populated,
     });
   } catch (error) {
+    console.error("updateBatch error:", error);
     res.status(500).json({ msg: "Server error", error: error.message });
   }
 };

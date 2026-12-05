@@ -46,12 +46,13 @@ export const getAdminStats = async (req, res) => {
     const { start, end } = parseDateRange(req.query);
     const range = createdAtRange(start, end);
 
+    // Pending queue is live work — do not hide older pending rows behind the date filter.
     const [courses, instructors, students, batches, pending] = await Promise.all([
       Course.countDocuments(range),
       User.countDocuments({ role: "trainer", ...range }),
       User.countDocuments({ role: "student", ...range }),
       Batch.countDocuments(range),
-      PendingUser.countDocuments(range),
+      PendingUser.countDocuments({ status: "pending" }),
     ]);
 
     res.json({
@@ -196,25 +197,29 @@ export const getRecentActivity = async (req, res) => {
 
     const courses = await Promise.all(
       recentCourses.map(async (c) => {
-        const studentsList = (c.enrolledStudents || [])
-          .slice(0, 3)
+        const enrolledIds = (c.enrolledStudents || [])
           .map((es) => es.student?.toString() || null)
           .filter(Boolean);
-        const studentDocs = await User.find({ _id: { $in: studentsList } })
+        const previewIds = enrolledIds.slice(0, 3);
+        const studentDocs = await User.find({ _id: { $in: previewIds } })
           .select("email")
           .lean();
         const studentsListDisplay = studentDocs.map((s) => s.email);
+        const instructorNames = Array.isArray(c.instructor)
+          ? c.instructor.map((i) => i?.name).filter(Boolean)
+          : c.instructor?.name
+            ? [c.instructor.name]
+            : [];
 
         return {
           id: c._id,
           course: c.courseName,
-          instructor:
-            c.instructor && c.instructor.length
-              ? c.instructor.map((i) => i.name).join(", ")
-              : undefined,
+          instructor: instructorNames.length ? instructorNames.join(", ") : undefined,
           date: c.createdAt ? c.createdAt.toISOString().slice(0, 10) : null,
-          more: Math.max(0, (c.enrolledStudents || []).length - studentsListDisplay.length),
+          students: enrolledIds.length,
+          more: Math.max(0, enrolledIds.length - studentsListDisplay.length),
           studentsList: studentsListDisplay,
+          status: c.status || (enrolledIds.length > 0 ? "published" : "draft"),
         };
       })
     );
@@ -222,13 +227,14 @@ export const getRecentActivity = async (req, res) => {
     const recentStudentsDocs = await User.find({ role: "student", ...range })
       .sort({ createdAt: -1 })
       .limit(8)
-      .select("name email createdAt")
+      .select("name email createdAt status isActive")
       .lean();
 
     const students = recentStudentsDocs.map((s) => ({
       name: s.name,
       email: s.email,
       date: s.createdAt ? s.createdAt.toISOString().slice(0, 10) : null,
+      status: s.status || (s.isActive === false ? "inactive" : "active"),
     }));
 
     res.json({ courses, students });
