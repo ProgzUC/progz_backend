@@ -33,7 +33,7 @@ All routes require a logged-in user (`protect`).
 
 Initialized from `jobs/cronJobs.js`:
 
-- **Every 10 minutes** — class reminders for batches whose `daysOfWeek` + `classTiming` match today, within `CLASS_REMINDER_LEAD_MINUTES` (default 30).
+- **Every 5 minutes (IST)** — class reminders for students + trainers ~`CLASS_REMINDER_LEAD_MINUTES` before start (default **10**). Mid-class “has started” catch-up emails are disabled.
 - **18:00 IST daily** — attendance warnings; trainers and admins get a compact in-app summary.
 - **Monday 09:00 IST** — admin digest (pending approvals, at-risk students, classes today).
 

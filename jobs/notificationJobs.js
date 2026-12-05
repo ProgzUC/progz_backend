@@ -16,9 +16,10 @@ import {
 
 const ATTENDANCE_THRESHOLD = Number(process.env.ATTENDANCE_WARNING_THRESHOLD || 75);
 const MIN_SESSIONS = Number(process.env.ATTENDANCE_WARNING_MIN_SESSIONS || 3);
-const REMINDER_LEAD_MINUTES = Number(process.env.CLASS_REMINDER_LEAD_MINUTES || 30);
-/** Also email in the first N minutes after start if the pre-class window was missed */
-const REMINDER_GRACE_MINUTES = Number(process.env.CLASS_REMINDER_GRACE_MINUTES || 10);
+/** Email students + trainers this many minutes before class start (IST). */
+const REMINDER_LEAD_MINUTES = Number(process.env.CLASS_REMINDER_LEAD_MINUTES || 10);
+/** Tiny backup window after start if the pre-class cron tick was missed — NOT mid-class. */
+const REMINDER_GRACE_MINUTES = Number(process.env.CLASS_REMINDER_GRACE_MINUTES || 5);
 /** Minutes after scheduled start during which cron may auto-create a session */
 const AUTO_START_WINDOW_MINUTES = Number(process.env.CLASS_AUTO_START_WINDOW_MINUTES || 20);
 
@@ -39,7 +40,8 @@ const parseHm = parseClassHm;
 const minutesUntilClass = (batch, now = new Date()) => {
   const days = batch.daysOfWeek || [];
   if (!days.length) return null;
-  const tz = batch.classTiming?.timezone || "Asia/Kolkata";
+  // Class schedule is always India Standard Time
+  const tz = "Asia/Kolkata";
   const start = parseHm(batch.classTiming?.startTime);
   if (!start) return null;
 
@@ -186,28 +188,13 @@ export const runClassReminders = async () => {
     const remaining = minutesUntilClass(batch);
     if (remaining == null) continue;
 
-    const tz = batch.classTiming?.timezone || "Asia/Kolkata";
-    const startHm = parseHm(batch.classTiming?.startTime);
-    const endHm = parseHm(batch.classTiming?.endTime);
-    let minutesUntilEnd = null;
-    if (endHm && startHm) {
-      const parts = zonedParts(new Date(), tz);
-      const nowMinutes = Number(parts.hour) * 60 + Number(parts.minute);
-      let endMinutes = endHm.hour * 60 + endHm.minute;
-      const startMinutes = startHm.hour * 60 + startHm.minute;
-      if (endMinutes <= startMinutes) endMinutes += 24 * 60;
-      minutesUntilEnd = endMinutes - nowMinutes;
-    }
+    const tz = "Asia/Kolkata";
 
-    // Pre-class lead, brief post-start grace, or full live window until endTime (dedup = 1 mail/day)
+    // Only ~10 min before class (students + trainers). Short grace if that tick was missed.
+    // Do NOT email mid-class (that caused 10:00 class → 10:40 "has started" mail).
     const inPreWindow = remaining > 0 && remaining <= REMINDER_LEAD_MINUTES;
     const inGraceWindow = remaining <= 0 && remaining >= -REMINDER_GRACE_MINUTES;
-    const inLiveWindow =
-      remaining <= 0 &&
-      (minutesUntilEnd == null
-        ? remaining >= -AUTO_START_WINDOW_MINUTES
-        : minutesUntilEnd >= 0);
-    if (!inPreWindow && !inGraceWindow && !inLiveWindow) continue;
+    if (!inPreWindow && !inGraceWindow) continue;
 
     const dateKey = localDateKey(new Date(), tz);
     const studentIds = (batch.students || []).map((s) => s._id || s).filter(Boolean);
@@ -229,10 +216,10 @@ export const runClassReminders = async () => {
     const started = remaining <= 0;
     const title = started
       ? `${batch.name} has started`
-      : `${batch.name} starts soon`;
+      : `${batch.name} starts in ${remaining} min`;
     const body = started
       ? `Class is live now (${timing}). Join from the portal to mark attendance.${meet}`
-      : `Class begins at ${timing} today.${meet}`;
+      : `Class begins at ${timing} today (in about ${remaining} minutes).${meet}`;
 
     // Persist in_app (hidden from bell) so dedup works; email is the user-facing channel
     if (studentIds.length) {
