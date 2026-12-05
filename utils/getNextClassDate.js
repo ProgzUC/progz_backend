@@ -23,11 +23,14 @@ const zonedParts = (date, timeZone) => {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
+    // Avoid hour "24" from h24 cycle — breaks IST wall-clock math
+    hourCycle: "h23",
   }).formatToParts(date);
   const map = {};
   for (const part of parts) {
     if (part.type !== "literal") map[part.type] = part.value;
   }
+  if (map.hour === "24") map.hour = "00";
   return map;
 };
 
