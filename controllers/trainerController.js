@@ -135,6 +135,7 @@ export const trainerBootstrap = async (req, res) => {
           classTiming: batch.classTiming || null,
           daysOfWeek: batch.daysOfWeek || [],
           nextClassAt: nextClassDate ? nextClassDate.toISOString() : null,
+          isLiveSession,
           startDate: batch.startDate,
           endDate: batch.endDate,
           status: batch.status,
