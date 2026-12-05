@@ -1,6 +1,6 @@
 import express from "express";
 import { authorizeRoles, protect } from "../middlewares/authMiddleware.js";
-import { trainerBootstrap, getTrainerBatchDetails, toggleSectionCompletion, updateTopicProgress, getTrainerCourses, getTrainerprofile, updateTrainerprofile } from "../controllers/trainerController.js";
+import { trainerBootstrap, getTrainerBatchDetails, toggleSectionCompletion, updateTopicProgress, addTopicVideo, getTrainerCourses, getTrainerprofile, updateTrainerprofile } from "../controllers/trainerController.js";
 import {
   listPortalAnnouncements,
   createTrainerAnnouncement,
@@ -80,6 +80,20 @@ router.post("/trainer-section-complete", protect, authorizeRoles("trainer"), tog
  *         description: Topic progress updated
  */
 router.post("/trainer-topic-progress", protect, authorizeRoles("trainer"), updateTopicProgress);
+
+/**
+ * @swagger
+ * /trainer/topic-video:
+ *   post:
+ *     summary: Attach a YouTube/Drive recording URL to a classroom topic
+ *     tags: [Trainer]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Recording attached
+ */
+router.post("/topic-video", protect, authorizeRoles("trainer"), addTopicVideo);
 
 /**
  * @swagger

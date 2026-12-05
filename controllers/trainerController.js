@@ -15,6 +15,10 @@ import {
   findSectionProgressIndex,
   matchesSectionProgress,
 } from "../utils/batchCourses.js";
+import {
+  isValidVideoUrl,
+  normalizeVideoUrlForStorage,
+} from "../utils/videoUrl.js";
 
 export const trainerBootstrap = async (req, res) => {
   try {
@@ -38,13 +42,28 @@ export const trainerBootstrap = async (req, res) => {
           .lean()
       : [];
     const liveByBatch = new Map();
+    const istDayKey = (value) => {
+      try {
+        return new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Kolkata",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(value instanceof Date ? value : new Date(value));
+      } catch {
+        return null;
+      }
+    };
+    const todayKey = istDayKey(new Date());
     for (const session of openSessions) {
       const key = String(session.batch);
       if (liveByBatch.has(key)) continue;
       const batch = batches.find((b) => String(b._id) === key);
-      if (isSessionCurrentlyLive(session, batch?.classTiming)) {
-        liveByBatch.set(key, session);
-      }
+      if (!isSessionCurrentlyLive(session, batch?.classTiming)) continue;
+      // Session day must be today — never keep Saturday open session as "live" for Sunday nextClassAt
+      const sessionDay = session.startTime ? istDayKey(session.startTime) : null;
+      if (sessionDay && todayKey && sessionDay !== todayKey) continue;
+      liveByBatch.set(key, session);
     }
 
     let totalStudents = 0;
@@ -101,6 +120,10 @@ export const trainerBootstrap = async (req, res) => {
 
         const nextClassDate = getNextClassDate(batch.daysOfWeek, batch.classTiming);
         const liveSession = liveByBatch.get(String(batch._id)) || null;
+        const nextIsToday =
+          Boolean(nextClassDate) && istDayKey(nextClassDate) === todayKey;
+        // Only "live" when next scheduled class is today — blocks Saturday→Sunday false LIVE
+        const isLiveSession = Boolean(liveSession && nextIsToday);
 
         activeBatches.push({
           batchId: batch._id,
@@ -127,7 +150,7 @@ export const trainerBootstrap = async (req, res) => {
             : null,
         });
 
-        if (nextClassDate || liveSession) {
+        if (nextClassDate || isLiveSession) {
           upcomingClasses.push({
             batchId: batch._id,
             batchName: batch.name,
@@ -138,11 +161,12 @@ export const trainerBootstrap = async (req, res) => {
             daysOfWeek: batch.daysOfWeek || [],
             // Always schedule clock — never session.startTime (avoids UTC wall-clock bugs)
             nextClassAt: nextClassDate ? nextClassDate.toISOString() : null,
-            isLiveSession: Boolean(liveSession),
-            liveSessionId: liveSession?._id || null,
-            liveSessionStartedAt: liveSession?.startTime
-              ? new Date(liveSession.startTime).toISOString()
-              : null,
+            isLiveSession,
+            liveSessionId: isLiveSession ? liveSession?._id || null : null,
+            liveSessionStartedAt:
+              isLiveSession && liveSession?.startTime
+                ? new Date(liveSession.startTime).toISOString()
+                : null,
           });
         }
       }
@@ -594,5 +618,97 @@ export const updateTopicProgress = async (req, res) => {
   } catch (err) {
     console.error("updateTopicProgress error:", err);
     res.status(500).json({ message: "Failed to update topic progress" });
+  }
+};
+
+/**
+ * Attach a YouTube / Drive recording URL to a module or topic (section).
+ * Omit sectionIndex (or pass null) to add a module-level video.
+ */
+export const addTopicVideo = async (req, res) => {
+  try {
+    let { batchId, courseId, moduleIndex, sectionIndex, videoUrl } = req.body;
+
+    if (!batchId) return res.status(400).json({ message: "batchId required" });
+    if (!videoUrl || typeof videoUrl !== "string") {
+      return res.status(400).json({ message: "videoUrl required" });
+    }
+    if (!isValidVideoUrl(videoUrl)) {
+      return res.status(400).json({
+        message: "Please provide a valid YouTube or Google Drive URL",
+      });
+    }
+
+    moduleIndex = moduleIndex !== undefined ? parseInt(moduleIndex, 10) : NaN;
+    const hasSection =
+      sectionIndex !== undefined && sectionIndex !== null && sectionIndex !== "";
+    sectionIndex = hasSection ? parseInt(sectionIndex, 10) : null;
+    if (Number.isNaN(moduleIndex)) {
+      return res.status(400).json({ message: "moduleIndex must be a valid integer" });
+    }
+    if (hasSection && Number.isNaN(sectionIndex)) {
+      return res.status(400).json({ message: "sectionIndex must be a valid integer" });
+    }
+
+    const batch = await Batch.findById(batchId);
+    if (!batch) return res.status(404).json({ message: "Batch not found" });
+
+    if (!canManageBatch(req, batch)) {
+      return denyAccess(res, "You do not have permission to add recordings for this batch");
+    }
+
+    const primaryCourseId = String(batch.course?._id || batch.course);
+    const resolvedCourseId = courseId ? String(courseId) : primaryCourseId;
+
+    const batchCourseIds = new Set(
+      [batch.course, ...(batch.courses || [])]
+        .filter(Boolean)
+        .map((c) => String(c._id || c))
+    );
+    if (!batchCourseIds.has(resolvedCourseId)) {
+      return res.status(400).json({ message: "Course is not part of this batch" });
+    }
+
+    const course = await Course.findById(resolvedCourseId);
+    if (!course) return res.status(404).json({ message: "Course not found" });
+
+    const mod = course.modules?.[moduleIndex];
+    if (!mod) return res.status(404).json({ message: "Module not found" });
+
+    const normalized = normalizeVideoUrlForStorage(videoUrl);
+    const target = hasSection ? mod.sections?.[sectionIndex] : mod;
+    if (!target) {
+      return res.status(404).json({
+        message: hasSection ? "Topic not found" : "Module not found",
+      });
+    }
+
+    if (!Array.isArray(target.videoReferences)) target.videoReferences = [];
+
+    const already = target.videoReferences.some(
+      (existing) => String(existing).trim() === normalized
+    );
+    if (already) {
+      return res.status(409).json({
+        message: hasSection
+          ? "This recording is already attached to the topic"
+          : "This recording is already attached to the module",
+      });
+    }
+
+    target.videoReferences.push(normalized);
+    await course.save();
+
+    res.json({
+      msg: hasSection ? "Recording added to topic" : "Recording added to module",
+      courseId: course._id,
+      moduleIndex,
+      sectionIndex: hasSection ? sectionIndex : null,
+      videoUrl: normalized,
+      videoReferences: target.videoReferences,
+    });
+  } catch (err) {
+    console.error("addTopicVideo error:", err);
+    res.status(500).json({ message: "Failed to add recording" });
   }
 };

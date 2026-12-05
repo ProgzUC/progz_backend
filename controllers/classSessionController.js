@@ -1,8 +1,9 @@
 import ClassSession from "../models/ClassSession.js";
 import Batch from "../models/Batch.js";
 import { canManageBatch, denyAccess } from "../utils/authorizationHelpers.js";
-import { warnAtRiskStudents } from "../jobs/notificationJobs.js";
+import { warnAtRiskStudents, notifyAdminClassDayEnded } from "../jobs/notificationJobs.js";
 import { buildDailyReport } from "../services/dailyReportService.js";
+import { getNextClassDate } from "../utils/getNextClassDate.js";
 
 /** Minutes after session start before a join is marked Late */
 const LATE_GRACE_MINUTES = 10;
@@ -313,19 +314,42 @@ export async function endClass(req, res) {
             console.error("Attendance warning after class end failed:", err);
         });
 
+        // Today's class done → next class time for students; admin gets a notice
+        Batch.findById(session.batch)
+            .select("name classTiming daysOfWeek")
+            .lean()
+            .then((batch) => {
+                if (batch) notifyAdminClassDayEnded(batch, { reason: "ended" });
+            })
+            .catch((err) => {
+                console.error("Admin class-ended notify failed:", err);
+            });
+
         // Calculate duration
         const duration = Math.floor((session.endTime - session.startTime) / 1000 / 60); // minutes
 
         // Return populated session with duration
         const populatedSession = await ClassSession.findById(session._id)
-            .populate("batch", "name")
+            .populate("batch", "name classTiming daysOfWeek")
             .populate("trainer", "name email")
             .populate("attendance.student", "name email")
             .lean();
 
+        let nextClassAt = null;
+        try {
+            const batchDoc = populatedSession?.batch;
+            const next = batchDoc
+                ? getNextClassDate(batchDoc.daysOfWeek, batchDoc.classTiming)
+                : null;
+            nextClassAt = next ? next.toISOString() : null;
+        } catch {
+            nextClassAt = null;
+        }
+
         res.json({
             ...populatedSession,
             duration: `${duration} minutes`,
+            nextClassAt,
         });
     } catch (error) {
         console.error("End class error:", error);

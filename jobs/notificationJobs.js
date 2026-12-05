@@ -12,6 +12,7 @@ import {
   parseClassHm,
   classZonedParts,
   isSessionCurrentlyLive,
+  getNextClassDate,
 } from "../utils/getNextClassDate.js";
 
 const ATTENDANCE_THRESHOLD = Number(process.env.ATTENDANCE_WARNING_THRESHOLD || 75);
@@ -141,6 +142,126 @@ export const runAutoStartSessions = async () => {
   return { sessionsStarted: started };
 };
 
+/** Format next class instant for admin message (IST). */
+const formatNextClassLabel = (batch) => {
+  try {
+    const next = getNextClassDate(batch?.daysOfWeek, batch?.classTiming);
+    if (!next) return "No upcoming class scheduled";
+    return next.toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+  } catch {
+    return "See batch schedule";
+  }
+};
+
+/**
+ * After today's class window ends → tell admin, and include next class time.
+ * Deduped once per batch per India calendar day.
+ */
+export const notifyAdminClassDayEnded = (batch, { reason = "ended" } = {}) => {
+  if (!batch?._id) return;
+  const tz = "Asia/Kolkata";
+  const dateKey = localDateKey(new Date(), tz);
+  const nextLabel = formatNextClassLabel(batch);
+  const timing = batch.classTiming?.startTime
+    ? `${batch.classTiming.startTime}${batch.classTiming.endTime ? `–${batch.classTiming.endTime}` : ""}`
+    : "";
+  const timingBit = timing ? ` (${timing})` : "";
+  const notConducted = reason === "not-conducted";
+
+  notifyAdminsQuiet({
+    type: NOTIFICATION_TYPES.ADMIN_EVENT,
+    title: notConducted
+      ? `${batch.name || "Batch"} — class not conducted`
+      : `${batch.name || "Batch"} class ended`,
+    body: notConducted
+      ? `Today's scheduled class${timingBit} was not conducted. Next class: ${nextLabel}.`
+      : `Today's class${timingBit} is over. Next class: ${nextLabel}.`,
+    link: "/admin/batches",
+    metadata: {
+      batchId: String(batch._id),
+      batchName: batch.name || "",
+      dateKey,
+      reason: notConducted ? "not-conducted" : reason,
+      nextClassLabel: nextLabel,
+    },
+    channels: ["in_app", "email"],
+    dedupKey: `class_day_ended:${batch._id}:${dateKey}`,
+    emailPrefKey: "adminEvents",
+  });
+};
+
+/** Minutes past scheduled class end today (IST). Null if not a class day / no timing. */
+const minutesPastClassEnd = (batch, now = new Date()) => {
+  const days = batch.daysOfWeek || [];
+  if (!days.length) return null;
+  const tz = "Asia/Kolkata";
+  const start = parseHm(batch.classTiming?.startTime);
+  if (!start) return null;
+  const end = parseHm(batch.classTiming?.endTime);
+  const parts = zonedParts(now, tz);
+  if (!days.includes(parts.weekday)) return null;
+
+  const nowMinutes = Number(parts.hour) * 60 + Number(parts.minute);
+  const endMinutes = end
+    ? end.hour * 60 + end.minute
+    : start.hour * 60 + start.minute + 90;
+  return nowMinutes - endMinutes;
+};
+
+/**
+ * After class end time: if trainer never joined today → admin alert (not conducted).
+ */
+export const runMissedClassAdminAlerts = async () => {
+  const batches = await Batch.find({
+    status: { $in: ["upcoming", "active"] },
+    daysOfWeek: { $exists: true, $ne: [] },
+    "classTiming.startTime": { $exists: true, $ne: "" },
+  })
+    .select("name students trainers classTiming daysOfWeek meetLink status")
+    .lean();
+
+  let alerted = 0;
+  const tz = "Asia/Kolkata";
+  const now = new Date();
+  const dateKey = localDateKey(now, tz);
+
+  for (const batch of batches) {
+    const pastEnd = minutesPastClassEnd(batch, now);
+    // Wait until class window is over (+5 min grace for late End Class)
+    if (pastEnd == null || pastEnd < 5) continue;
+
+    const since = new Date(Date.now() - 36 * 60 * 60 * 1000);
+    const sessions = await ClassSession.find({
+      batch: batch._id,
+      startTime: { $gte: since },
+    })
+      .select("startTime trainerJoinedAt")
+      .lean();
+
+    const todays = sessions.filter(
+      (s) => localDateKey(new Date(s.startTime), tz) === dateKey
+    );
+    const conducted = todays.some((s) => Boolean(s.trainerJoinedAt));
+    if (conducted) continue;
+
+    notifyAdminClassDayEnded(batch, { reason: "not-conducted" });
+    alerted += 1;
+  }
+
+  if (alerted) {
+    logger.info(`Missed-class admin alerts: ${alerted} batch(es)`);
+  }
+  return { alerted };
+};
+
 /**
  * Close leftover ClassSessions that are still open after the class day / window.
  * Prevents student LIVE NOW popup from sticking on the wrong batch.
@@ -148,7 +269,7 @@ export const runAutoStartSessions = async () => {
 export const runAutoEndStaleSessions = async () => {
   const openSessions = await ClassSession.find({ endTime: null })
     .populate("batch", "name classTiming daysOfWeek")
-    .select("_id batch startTime")
+    .select("_id batch startTime trainerJoinedAt")
     .lean();
 
   let ended = 0;
@@ -166,6 +287,8 @@ export const runAutoEndStaleSessions = async () => {
 
     await ClassSession.updateOne({ _id: session._id }, { $set: { endTime: now } });
     ended += 1;
+    const reason = session.trainerJoinedAt ? "auto-ended" : "not-conducted";
+    notifyAdminClassDayEnded(batch, { reason });
   }
 
   if (ended) {

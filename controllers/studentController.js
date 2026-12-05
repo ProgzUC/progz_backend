@@ -383,10 +383,25 @@ export async function getStudentCourses(req, res) {
 
         const liveByBatch = new Map();
         const staleSessionIds = [];
+        const istDayKey = (value) => {
+            try {
+                return new Intl.DateTimeFormat("en-CA", {
+                    timeZone: "Asia/Kolkata",
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                }).format(value instanceof Date ? value : new Date(value));
+            } catch {
+                return null;
+            }
+        };
+        const todayKey = istDayKey(new Date());
         for (const session of openSessions) {
             const batchKey = String(session.batch);
             const timing = timingByBatch.get(batchKey);
-            if (isSessionCurrentlyLive(session, timing)) {
+            const sessionDay = session.startTime ? istDayKey(session.startTime) : null;
+            const sameDay = !sessionDay || !todayKey || sessionDay === todayKey;
+            if (isSessionCurrentlyLive(session, timing) && sameDay) {
                 liveByBatch.set(batchKey, session);
             } else {
                 const endAt = getLiveWindowEnd(session.startTime, timing) || new Date();
@@ -461,6 +476,9 @@ export async function getStudentCourses(req, res) {
             // Always use schedule clock (IST) for nextClassAt — never swap in session.startTime
             // (that caused 17:56 UTC → 11:26 PM IST on the student popup).
             const nextClassAt = resolveNextClassAt(batch);
+            const nextIsToday =
+                Boolean(nextClassAt) && istDayKey(nextClassAt) === todayKey;
+            const isLiveSession = Boolean(liveSession && nextIsToday);
 
             enrolledCourses.push({
                 courseId: courseDoc?._id,
@@ -478,11 +496,12 @@ export async function getStudentCourses(req, res) {
                 completedLessons,
                 progressPercentage,
                 nextClassAt,
-                isLiveSession: Boolean(liveSession),
-                liveSessionId: liveSession?._id || null,
-                liveSessionStartedAt: liveSession?.startTime
-                    ? new Date(liveSession.startTime).toISOString()
-                    : null,
+                isLiveSession,
+                liveSessionId: isLiveSession ? liveSession?._id || null : null,
+                liveSessionStartedAt:
+                    isLiveSession && liveSession?.startTime
+                        ? new Date(liveSession.startTime).toISOString()
+                        : null,
                 continueLesson: pickContinueLesson(modules),
                 modules,
             });
@@ -706,14 +725,11 @@ export async function getCourseProgress(req, res) {
                 thumbnail: course.thumbnail,
                 instructor: course.instructor,
 
-                // ADD THIS - Full modules with all section data
-                modules: (course.modules || []).map((module, modIdx) => ({
-                    moduleName: module.title || module.moduleName,
-                    title: module.title || module.moduleName,
-                    sections: (module.sections || []).map((section, secIdx) => {
-                        // Check if completed
+                // Full modules with section data + module-level videos (when unlocked)
+                modules: (course.modules || []).map((module, modIdx) => {
+                    const sections = (module.sections || []).map((section, secIdx) => {
                         const isCompleted = completedList.some(
-                            c => c.moduleIndex === modIdx && c.sectionIndex === secIdx
+                            (c) => c.moduleIndex === modIdx && c.sectionIndex === secIdx
                         );
 
                         const rawVideos = section.videoReferences || section.videos || [];
@@ -723,7 +739,6 @@ export async function getCourseProgress(req, res) {
                             sectionName: section.sectionName || section.title,
                             title: section.title || section.sectionName,
 
-                            // Section content - CRITICAL for lesson view
                             learningMaterialNotes: section.learningMaterialNotes || section.notes || "",
                             notes: section.notes || section.learningMaterialNotes || "",
                             learningMaterialFile: section.learningMaterialFile || [],
@@ -737,10 +752,28 @@ export async function getCourseProgress(req, res) {
                             videoReferences: videos,
                             recordingsLocked: !canAccessRecordings && rawVideos.length > 0,
 
-                            isCompleted
+                            isCompleted,
                         };
-                    })
-                }))
+                    });
+
+                    // Module videos unlock when any lesson in the module is released
+                    const moduleUnlocked = sections.some((s) => s.isCompleted === true);
+                    const rawModuleVideos = module.videoReferences || module.videos || [];
+                    const moduleVideos =
+                        moduleUnlocked && canAccessRecordings ? rawModuleVideos : [];
+                    const moduleRecordingsLocked =
+                        moduleUnlocked && !canAccessRecordings && rawModuleVideos.length > 0;
+
+                    return {
+                        moduleName: module.title || module.moduleName,
+                        title: module.title || module.moduleName,
+                        videos: moduleVideos,
+                        videoReferences: moduleVideos,
+                        recordingsLocked: moduleRecordingsLocked,
+                        moduleUnlocked,
+                        sections,
+                    };
+                })
             },
             enrollment,
             enrollmentDate: enrollment?.enrolledAt,

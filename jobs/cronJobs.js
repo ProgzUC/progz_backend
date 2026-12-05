@@ -7,6 +7,7 @@ import {
   runClassReminders,
   runAutoStartSessions,
   runAutoEndStaleSessions,
+  runMissedClassAdminAlerts,
   runAttendanceWarnings,
   runWeeklyAdminDigest,
   runDailyAdminDigest,
@@ -113,6 +114,11 @@ export const initCronJobs = () => {
             await runAutoEndStaleSessions();
         } catch (error) {
             console.error("❌ Auto-end stale class session job failed:", error);
+        }
+        try {
+            await runMissedClassAdminAlerts();
+        } catch (error) {
+            console.error("❌ Missed-class admin alert job failed:", error);
         }
     }, { timezone: "Asia/Kolkata" });
 
