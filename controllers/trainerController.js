@@ -184,12 +184,13 @@ export const trainerBootstrap = async (req, res) => {
     });
 
 
-    // Prefer live sessions, then soonest schedule
+    // Soonest nextClassAt first; among ties, prefer a session that is truly live today
     upcomingClasses.sort((a, b) => {
-      if (a.isLiveSession !== b.isLiveSession) return a.isLiveSession ? -1 : 1;
       const aNext = a.nextClassAt ? new Date(a.nextClassAt).getTime() : Number.POSITIVE_INFINITY;
       const bNext = b.nextClassAt ? new Date(b.nextClassAt).getTime() : Number.POSITIVE_INFINITY;
-      return aNext - bNext;
+      if (aNext !== bNext) return aNext - bNext;
+      if (a.isLiveSession !== b.isLiveSession) return a.isLiveSession ? -1 : 1;
+      return 0;
     });
 
     upcomingClasses = upcomingClasses.slice(0, 5);
