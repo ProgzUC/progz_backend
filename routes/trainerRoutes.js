@@ -1,6 +1,16 @@
 import express from "express";
 import { authorizeRoles, protect } from "../middlewares/authMiddleware.js";
-import { trainerBootstrap, getTrainerBatchDetails, toggleSectionCompletion, updateTopicProgress, addTopicVideo, getTrainerCourses, getTrainerprofile, updateTrainerprofile } from "../controllers/trainerController.js";
+import {
+  trainerBootstrap,
+  getTrainerBatchDetails,
+  toggleSectionCompletion,
+  updateTopicProgress,
+  addTopicVideo,
+  getTrainerCourses,
+  getTrainerprofile,
+  updateTrainerprofile,
+  getMeetAddonContext,
+} from "../controllers/trainerController.js";
 import {
   listPortalAnnouncements,
   createTrainerAnnouncement,
@@ -52,6 +62,11 @@ router.get("/trainer-summary", protect, authorizeRoles("trainer"), trainerBootst
  *         description: Batch details retrieved
  */
 router.get("/trainer-batch-details/:batchId", protect, authorizeRoles("trainer"), getTrainerBatchDetails);
+
+/**
+ * Meet Add-on: resolve batch + live attendance from Meet meeting code
+ */
+router.get("/meet-addon/context", protect, authorizeRoles("trainer"), getMeetAddonContext);
 
 /**
  * @swagger

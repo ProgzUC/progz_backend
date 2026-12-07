@@ -714,3 +714,118 @@ export const addTopicVideo = async (req, res) => {
     res.status(500).json({ message: "Failed to add recording" });
   }
 };
+
+function normalizeMeetingCode(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  const fromUrl = s.match(/meet\.google\.com\/([a-z0-9-]+)/i);
+  if (fromUrl) return fromUrl[1].toLowerCase();
+  return s.replace(/\s+/g, "");
+}
+
+/**
+ * Resolve batch + live session for Google Meet Add-on side panel.
+ * Query: meetingCode | meetingUri | meetLink | batchId
+ */
+export const getMeetAddonContext = async (req, res) => {
+  try {
+    const trainerId = req.user.id;
+    const batchIdHint = String(req.query.batchId || "").trim();
+    const code = normalizeMeetingCode(
+      req.query.meetingCode || req.query.meetingUri || req.query.meetLink || ""
+    );
+
+    let batch = null;
+
+    if (batchIdHint) {
+      batch = await Batch.findOne({
+        _id: batchIdHint,
+        "trainers.trainer": trainerId,
+      })
+        .populate("course", "courseName modules")
+        .populate("courses", "courseName modules")
+        .populate("students", "name email phone")
+        .lean();
+    }
+
+    if (!batch && code) {
+      const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      batch = await Batch.findOne({
+        "trainers.trainer": trainerId,
+        $or: [
+          { meetingCode: new RegExp(`^${escaped}$`, "i") },
+          { meetLink: new RegExp(escaped, "i") },
+        ],
+      })
+        .populate("course", "courseName modules")
+        .populate("courses", "courseName modules")
+        .populate("students", "name email phone")
+        .lean();
+    }
+
+    if (!batch) {
+      return res.status(404).json({
+        message: code
+          ? "No batch linked to this Meet for your account"
+          : "meetingCode or batchId required",
+      });
+    }
+
+    const timingStr = batch.classTiming
+      ? `${batch.classTiming.startTime} - ${batch.classTiming.endTime} ${batch.classTiming.timezone || ""}`.trim()
+      : null;
+
+    const trainerAssign =
+      batch.trainers?.find((t) => String(t.trainer) === String(trainerId)) || null;
+
+    const courseMap = new Map();
+    if (batch.course?._id) courseMap.set(String(batch.course._id), batch.course);
+    (batch.courses || []).forEach((c) => {
+      if (c?._id) courseMap.set(String(c._id), c);
+    });
+
+    const curricula = [...courseMap.values()].map((c) => ({
+      courseId: c._id,
+      courseName: c.courseName,
+      modules: c.modules || [],
+    }));
+
+    const session = await ClassSession.findOne({
+      batch: batch._id,
+      endTime: null,
+    })
+      .sort({ startTime: -1 })
+      .populate("attendance.student", "name email")
+      .lean();
+
+    res.json({
+      batchId: batch._id,
+      batchName: batch.name,
+      courseName: curricula.map((c) => c.courseName).filter(Boolean).join(", "),
+      primaryCourseId: batch.course?._id || null,
+      classTiming: batch.classTiming,
+      timing: timingStr,
+      startDate: batch.startDate,
+      students: batch.students,
+      curriculum: batch.course?.modules || curricula[0]?.modules || [],
+      curricula,
+      sectionProgress: batch.sectionProgress,
+      meetLink: batch.meetLink,
+      meetingCode: batch.meetingCode || code || null,
+      daysOfWeek: batch.daysOfWeek,
+      status: batch.status,
+      trainerAssignment: trainerAssign
+        ? {
+            assignedModules: trainerAssign.assignedModules || [],
+            isCurrent: !!trainerAssign.isCurrent,
+            fromDate: trainerAssign.fromDate || null,
+            toDate: trainerAssign.toDate || null,
+          }
+        : null,
+      session: session || null,
+    });
+  } catch (err) {
+    console.error("getMeetAddonContext error:", err);
+    res.status(500).json({ message: "Meet add-on context error" });
+  }
+};
