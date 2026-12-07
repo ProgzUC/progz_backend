@@ -51,6 +51,13 @@ const batchSchema = new mongoose.Schema(
     // classTiming: { type: String, required: true },
     meetLink: String,
 
+    /** Google Meet space resource name, e.g. spaces/xxx */
+    meetSpaceName: { type: String, default: null },
+    /** meet.google.com meeting code */
+    meetingCode: { type: String, default: null },
+    /** Workspace user that owns the space (delegated SA) */
+    meetOrganizerEmail: { type: String, default: null },
+
     startDate: Date,
     endDate: Date,
 

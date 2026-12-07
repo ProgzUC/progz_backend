@@ -24,6 +24,7 @@ import {
   notifyUserApproved,
 } from "../services/notificationService.js";
 import { enrollStudentIntoCourses } from "../utils/batchEnrollment.js";
+import { ensureBatchMeetLink } from "../services/googleMeet/index.js";
 
 export { enrollStudentIntoCourses };
 
@@ -140,6 +141,12 @@ export const createBatch = async (req, res) => {
       status: status || "active",
       sectionProgress,
     });
+
+    // Auto-create Google Meet space when link empty and Meet API configured (no UI change)
+    const meetEnsure = await ensureBatchMeetLink(batch);
+    if (meetEnsure.created) {
+      await batch.save();
+    }
 
     // Sync enrollments to User.enrolledCourses + Course.enrolledStudents before responding
     if (students.length > 0) {
@@ -608,6 +615,9 @@ export const updateBatch = async (req, res) => {
       };
       batch.markModified("classTiming");
     }
+
+    // Auto-create Meet when still empty after update (paste remains override)
+    await ensureBatchMeetLink(batch);
 
     // Trainers — validate + sanitize so roster is never silently wiped by bad dates/ids
     if (updates.trainers !== undefined) {

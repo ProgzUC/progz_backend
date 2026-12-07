@@ -4,6 +4,10 @@ import { canManageBatch, denyAccess } from "../utils/authorizationHelpers.js";
 import { warnAtRiskStudents, notifyAdminClassDayEnded } from "../jobs/notificationJobs.js";
 import { buildDailyReport } from "../services/dailyReportService.js";
 import { getNextClassDate } from "../utils/getNextClassDate.js";
+import {
+  reconcileClassSession,
+  meetSessionEnrichment,
+} from "../services/googleMeet/index.js";
 
 /** Minutes after session start before a join is marked Late */
 const LATE_GRACE_MINUTES = 10;
@@ -309,6 +313,13 @@ export async function endClass(req, res) {
         }
         await session.save();
 
+        // Best-effort Meet participant reconcile (no UI; fills meet* fields)
+        try {
+            await reconcileClassSession(session._id);
+        } catch (err) {
+            console.error("Meet reconcile after class end failed:", err);
+        }
+
         const studentIds = (session.attendance || []).map((entry) => entry.student);
         warnAtRiskStudents(studentIds).catch((err) => {
             console.error("Attendance warning after class end failed:", err);
@@ -350,6 +361,7 @@ export async function endClass(req, res) {
             ...populatedSession,
             duration: `${duration} minutes`,
             nextClassAt,
+            ...meetSessionEnrichment(populatedSession),
         });
     } catch (error) {
         console.error("End class error:", error);
@@ -387,7 +399,7 @@ export async function getClassSessions(req, res) {
         }
 
         const sessions = await ClassSession.find(query)
-            .populate("batch", "name")
+            .populate("batch", "name classTiming")
             .populate("trainer", "name email")
             .populate("attendance.student", "name email")
             .sort({ date: -1 })
@@ -416,6 +428,7 @@ export async function getClassSessions(req, res) {
                     late: lateCount,
                     total: session.attendance.length,
                 },
+                ...meetSessionEnrichment(session),
             };
         });
 
@@ -474,6 +487,10 @@ export async function getStudentAttendance(req, res) {
                     trainerName: session.trainer?.name || "Trainer",
                     status: studentAttendance.status,
                     joinedAt: studentAttendance.joinedAt || null,
+                    meetJoinedAt: studentAttendance.meetJoinedAt || null,
+                    meetLeftAt: studentAttendance.meetLeftAt || null,
+                    meetAttendedMinutes: studentAttendance.meetAttendedMinutes ?? null,
+                    meetDurationMinutes: session.meetDurationMinutes ?? null,
                     duration,
                     notes: session.notes,
                 });
@@ -548,6 +565,14 @@ export async function getBatchAttendanceReport(req, res) {
             const percentage =
                 totalSessions > 0 ? Math.round(((present + late) / totalSessions) * 100) : 0;
 
+            const meetMinutes = sessions.reduce((sum, session) => {
+                const attendance = session.attendance.find(
+                    (a) => String(a.student) === String(student._id)
+                );
+                return sum + (attendance?.meetAttendedMinutes || 0);
+            }, 0);
+            const sessionsWithMeet = sessions.filter((s) => s.meetReconcileStatus === "synced").length;
+
             return {
                 studentId: student._id,
                 studentName: student.name,
@@ -557,13 +582,29 @@ export async function getBatchAttendanceReport(req, res) {
                 absent,
                 totalSessions,
                 attendancePercentage: percentage,
+                meetAttendedMinutesTotal: meetMinutes,
+                meetSyncedSessions: sessionsWithMeet,
             };
         });
+
+        const meetSyncedCount = sessions.filter((s) => s.meetReconcileStatus === "synced").length;
+        const avgMeetDuration =
+            meetSyncedCount > 0
+                ? Math.round(
+                      sessions
+                          .filter((s) => s.meetReconcileStatus === "synced")
+                          .reduce((sum, s) => sum + (s.meetDurationMinutes || 0), 0) / meetSyncedCount
+                  )
+                : null;
 
         res.json({
             batchName: batch.name,
             totalSessions: sessions.length,
             studentReports,
+            meet: {
+                syncedSessions: meetSyncedCount,
+                averageMeetDurationMinutes: avgMeetDuration,
+            },
         });
     } catch (error) {
         console.error("Get batch attendance report error:", error);

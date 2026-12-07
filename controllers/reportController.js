@@ -73,7 +73,10 @@ export const getOperationalSummary = async (req, res) => {
                      batchName: log.batch?.name || 'Unknown',
                      trainerName: log.trainer?.name || 'Unknown',
                      attendanceRate: total > 0 ? Math.round((presentCount / total) * 100) : 0,
-                     duration: log.endTime ? Math.round((new Date(log.endTime) - new Date(log.startTime)) / 60000) : null
+                     duration: log.endTime ? Math.round((new Date(log.endTime) - new Date(log.startTime)) / 60000) : null,
+                     meetDurationMinutes: log.meetDurationMinutes ?? null,
+                     meetReconcileStatus: log.meetReconcileStatus ?? null,
+                     meetAttendancePercentage: total > 0 ? Math.round((presentCount / total) * 100) : 0,
                  };
             }));
 

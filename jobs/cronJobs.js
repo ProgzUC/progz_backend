@@ -12,6 +12,8 @@ import {
   runWeeklyAdminDigest,
   runDailyAdminDigest,
 } from "./notificationJobs.js";
+import { runMeetAttendanceReconcile } from "../services/googleMeet/index.js";
+import { renewMeetSubscriptions } from "../services/googleMeet/events.js";
 
 // Helper to seed metrics if empty, for a premium loaded-chart experience
 const seedHistoricalMetricsIfEmpty = async () => {
@@ -120,6 +122,16 @@ export const initCronJobs = () => {
         } catch (error) {
             console.error("❌ Missed-class admin alert job failed:", error);
         }
+        try {
+            await runMeetAttendanceReconcile({ lookbackHours: 12, limit: 40 });
+        } catch (error) {
+            console.error("❌ Meet attendance reconcile job failed:", error);
+        }
+        try {
+            await renewMeetSubscriptions({ withinHours: 12 });
+        } catch (error) {
+            console.error("❌ Meet Events subscription renew failed:", error);
+        }
     }, { timezone: "Asia/Kolkata" });
 
     // Daily attendance warnings at 18:00 IST
@@ -153,5 +165,5 @@ export const initCronJobs = () => {
         }
     }, { timezone: "Asia/Kolkata" });
 
-    console.log("⏰ Cron jobs initialized (Sync: 30m, Metrics: 1h, Reminders+AutoStart: 5m / ~10min before IST, Attendance: 18:00 IST, DailyDigest: 19:00 IST, WeeklyDigest: Mon 09:00 IST)");
+    console.log("⏰ Cron jobs initialized (Sync: 30m, Metrics: 1h, Reminders+AutoStart+MeetReconcile: 5m / ~10min before IST, Attendance: 18:00 IST, DailyDigest: 19:00 IST, WeeklyDigest: Mon 09:00 IST)");
 };

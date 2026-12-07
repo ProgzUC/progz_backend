@@ -289,6 +289,11 @@ export const runAutoEndStaleSessions = async () => {
     ended += 1;
     const reason = session.trainerJoinedAt ? "auto-ended" : "not-conducted";
     notifyAdminClassDayEnded(batch, { reason });
+    // Meet reconcile runs on the 5-min cron; mark pending explicitly
+    await ClassSession.updateOne(
+      { _id: session._id },
+      { $set: { meetReconcileStatus: "pending" } }
+    );
   }
 
   if (ended) {

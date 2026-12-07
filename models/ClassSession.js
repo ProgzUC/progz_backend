@@ -53,13 +53,51 @@ const classSessionSchema = new mongoose.Schema(
                     type: Date,
                     default: null,
                 },
-                /** Optional leave timestamp (manual / future use) */
+                /** Optional leave timestamp (portal or Meet reconcile) */
                 leftAt: {
                     type: Date,
                     default: null,
                 },
+                /** Meet participant email matched for this student */
+                meetEmail: { type: String, default: null },
+                meetJoinedAt: { type: Date, default: null },
+                meetLeftAt: { type: Date, default: null },
+                meetAttendedMinutes: { type: Number, default: null },
             },
         ],
+
+        /** Meet conferenceRecords resource name */
+        conferenceRecordName: { type: String, default: null },
+        meetActualStart: { type: Date, default: null },
+        meetActualEnd: { type: Date, default: null },
+        meetDurationMinutes: { type: Number, default: null },
+        /** When Meet participant data was last pulled into this session */
+        meetReconciledAt: { type: Date, default: null },
+        meetReconcileStatus: {
+            type: String,
+            enum: ["pending", "synced", "no_conference", "skipped", "error"],
+            default: "pending",
+        },
+        meetReconcileError: { type: String, default: null },
+        /** Unmatched Meet participant emails (no Progz student) */
+        meetUnmatchedEmails: { type: [String], default: [] },
+
+        /** Meet recording metadata (file stays on Google Drive; we store links only) */
+        meetRecordingName: { type: String, default: null },
+        meetRecordingDriveFileId: { type: String, default: null },
+        meetRecordingUrl: { type: String, default: null },
+        meetRecordingState: { type: String, default: null },
+        meetRecordingSyncedAt: { type: Date, default: null },
+
+        /** Trainer accountability vs scheduled classTiming (minutes) */
+        scheduledDurationMinutes: { type: Number, default: null },
+        meetDurationShortfallMinutes: { type: Number, default: null },
+        meetStartDelayMinutes: { type: Number, default: null },
+        meetConductStatus: {
+            type: String,
+            enum: ["pending", "conducted", "short", "delayed", "extended", "not_conducted"],
+            default: "pending",
+        },
 
         notes: {
             type: String,
