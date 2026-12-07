@@ -49,6 +49,8 @@ const issueAuthSession = async (res, user) => {
   return {
     msg: "Login successful",
     accessToken,
+    // Returned for Meet add-on iframe (3P cookies blocked); cookies still set for top-level app
+    refreshToken,
     role: user.role,
     expiresIn: expiry.accessTokenExpiresIn,
     refreshExpiresIn: expiry.refreshTokenExpiresIn,
@@ -158,6 +160,8 @@ export const refreshAccessToken = async (req, res) => {
 
     res.json({
       msg: "Token refreshed",
+      accessToken: newAccessToken,
+      refreshToken: newRefreshToken,
       role: user.role,
       expiresIn: expiry.accessTokenExpiresIn,
       refreshExpiresIn: expiry.refreshTokenExpiresIn,
